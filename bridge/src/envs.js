@@ -12,14 +12,18 @@ const ENV_DIR = path.join(CONFIG_DIR, 'envs');
 const RENEW_BEFORE_MS = 7 * 24 * 3600 * 1000;
 const T3_PORT = 3773;
 
-function run(cmd, args, timeout = 60000) {
+function run(cmd, args, timeout = 60000, input) {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile(cmd, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         err.message = (stderr || err.message).trim().split('\n').pop();
         reject(err);
       } else resolve(stdout);
     });
+    if (input && child.stdin) {
+      child.stdin.on('error', reject);
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -62,21 +66,23 @@ const shq = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 // desktop app's, or one on PATH, or else a headless server's (`t3 serve` installed as a
 // service keeps it under ~/.t3/runtime/versions/<version>/, newest installed first).
 export function remoteT3(args) {
-  const script = [
-    'T3=;',
-    'for t in "$HOME/.local/bin/t3" "$HOME/.t3/bin/t3" t3; do command -v "$t" >/dev/null 2>&1 && { T3=$t; break; }; done;',
-    '[ -n "$T3" ] || T3=$(ls -d "$HOME"/.t3/runtime/versions/*/t3 2>/dev/null | sort -V | tail -n 1);',
-    '[ -n "$T3" ] || { echo "t3 not found on this machine" >&2; exit 127; };',
+  return [
+    'T3=',
+    'for t in "$HOME/.local/bin/t3" "$HOME/.t3/bin/t3" t3; do command -v "$t" >/dev/null 2>&1 && { T3=$t; break; }; done',
+    '[ -n "$T3" ] || T3=$(ls -d "$HOME"/.t3/runtime/versions/*/t3 2>/dev/null | sort -V | tail -n 1)',
+    '[ -n "$T3" ] || { echo "t3 not found on this machine" >&2; exit 127; }',
     `exec "$T3" ${args.map(shq).join(' ')}`,
-  ].join(' ');
-  // SSH passes the command to the user's login shell, which may not be POSIX.
-  return `sh -c ${shq(script)}`;
+  ].join('\n') + '\n';
+}
+
+function runRemote(sshHost, args, timeout) {
+  // Only sh reads the script. The login shell (e.g. fish) may quote labels differently.
+  return run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', sshHost, 'sh -s'], timeout, remoteT3(args));
 }
 
 // Mint a session token on the remote machine with its own `t3` CLI.
 export async function mintRemote(sshHost, label = 'WoW bridge') {
-  const remote = remoteT3(['auth', 'session', 'issue', '--scope', 'orchestration:read', '--scope', 'orchestration:operate', '--ttl', '30d', '--label', label, '--json']);
-  const out = await run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', sshHost, remote], 120000);
+  const out = await runRemote(sshHost, ['auth', 'session', 'issue', '--scope', 'orchestration:read', '--scope', 'orchestration:operate', '--ttl', '30d', '--label', label, '--json'], 120000);
   const start = out.indexOf('{');
   const json = JSON.parse(out.slice(start));
   if (!json.token) throw new Error(`no token in reply from ${sshHost}`);
@@ -85,8 +91,7 @@ export async function mintRemote(sshHost, label = 'WoW bridge') {
 
 export async function revokeRemote(sshHost, sessionId) {
   if (!sessionId) return;
-  const remote = remoteT3(['auth', 'session', 'revoke', sessionId]);
-  await run('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', sshHost, remote], 60000);
+  await runRemote(sshHost, ['auth', 'session', 'revoke', sessionId]);
 }
 
 export function tokenFile(envId) {
