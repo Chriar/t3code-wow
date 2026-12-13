@@ -2130,7 +2130,7 @@ end
 do
 	local kid = { id = "kid", title = "Kid", p = ns.Store.data.threads[1].p, s = "working", l = "Working", sa = true }
 	table.insert(ns.Store.data.threads, kid)
-	ns.Store.byId.kid = kid
+	ns.Store:Apply(ns.Store.data)
 	local function listed()
 		for _, t in ipairs(ns.Store:Groups("all").working) do if t.id == "kid" then return true end end
 		for _, t in ipairs(ns.Store:Groups("all").open) do if t.id == "kid" then return true end end
@@ -2146,9 +2146,11 @@ do
 	check(ns.Store:Thread("kid") == kid, "and still has its header when opened")
 	kid.s = "input"
 	check(listed() and active(), "but is listed while it needs the player")
+	kid.s = "plan"
+	check(listed() and active(), "a plan awaiting review is listed too")
 	ns.db.settings.subagentRows = true
 	table.remove(ns.Store.data.threads)
-	ns.Store.byId.kid = nil
+	ns.Store:Apply(ns.Store.data)
 end
 
 -- Exhaustion

@@ -153,10 +153,8 @@ function Store:Groups(projectFilter, query)
 	local groups = { working = {}, open = {}, snoozed = {}, settled = {} }
 	local machine = projectFilter and projectFilter:match("^m:(.+)$")
 	for _, t in ipairs(self.data.threads) do
-		local match = Store.Listed(t)
-		if not match then
-			-- Left under its parent.
-		elseif machine then
+		local match
+		if machine then
 			match = (machine == "local" and not t.env) or t.env == machine
 		else
 			match = projectFilter == "all" or projectFilter == nil or t.p == projectFilter
@@ -164,7 +162,7 @@ function Store:Groups(projectFilter, query)
 		if match and query and query ~= "" then
 			match = t.title:lower():find(query, 1, true) or self:ProjectName(t.p):lower():find(query, 1, true)
 		end
-		if match then
+		if match and Store.Listed(t) then
 			local g = GROUP_OF[t.s] or "open"
 			table.insert(groups[g], t)
 		end
@@ -172,9 +170,7 @@ function Store:Groups(projectFilter, query)
 	return groups
 end
 
--- Whether a thread gets a row of its own. The bridge lists a subagent (`sa`) only
--- while it runs; with the setting off it stays under its parent, which shows it as
--- Waiting, unless it needs the player.
+-- The bridge marks a child with `sa` only when its parent is in the list too.
 function Store.Listed(t)
 	return not t.sa or ns.db.settings.subagentRows or t.s == "input" or t.s == "plan"
 end

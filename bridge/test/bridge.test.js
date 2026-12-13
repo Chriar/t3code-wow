@@ -1285,19 +1285,20 @@ test('a task another machine delegated here is listed and counted like a subagen
   const before = statusCount();
   for (const t of [busy, idle, handoff, stray]) b.t3.threads.set(t.id, t);
   assert.equal(statusCount(), before + 1, 'the status file counts only the handoff');
-  let ids = b.buildSnapshot().threads.map((t) => t.id);
-  assert.ok(ids.includes('busy-task'), 'a running delegated task is listed');
-  assert.ok(!ids.includes('idle-task'), 'an idle one is not');
-  assert.ok(ids.includes('handoff'), 'a handoff thread is listed whatever its state');
-  assert.ok(ids.includes('stray-task'), 'an idle task from an unknown sender is listed');
+  const rows = () => new Map(b.buildSnapshot().threads.map((t) => [t.id, t]));
+  const initial = rows();
+  assert.equal(initial.get('busy-task').sa, true, 'the player can open a running task through its sender');
+  assert.ok(!initial.has('idle-task'), 'an idle one is not listed');
+  assert.ok(initial.has('handoff'), 'a handoff thread is listed whatever its state');
+  assert.ok(initial.has('stray-task'), 'an idle task from an unknown sender is listed');
   b.t3.threads.set(sender.id, { ...sender, archivedAt: now });
-  ids = b.buildSnapshot().threads.map((t) => t.id);
-  assert.ok(!ids.includes('idle-task'), 'an idle task stays unlisted after its sender is archived');
-  assert.ok(ids.includes('busy-task'), 'a running task stays listed after its sender is archived');
+  const archived = rows();
+  assert.ok(!archived.has('idle-task'), 'an idle task stays unlisted after its sender is archived');
+  assert.equal(archived.get('busy-task').sa, undefined, 'a running task keeps its own row after its sender is archived');
   b.t3.threads.delete(sender.id);
-  ids = b.buildSnapshot().threads.map((t) => t.id);
-  assert.ok(!ids.includes('idle-task'), 'an idle task stays unlisted when its sender is no longer in the shell');
-  assert.ok(ids.includes('busy-task'), 'a running task stays listed when its sender is no longer in the shell');
+  const missing = rows();
+  assert.ok(!missing.has('idle-task'), 'an idle task stays unlisted when its sender is no longer in the shell');
+  assert.equal(missing.get('busy-task').sa, undefined, 'a running task keeps its own row when its sender is gone');
 
   const { Fleet } = await import('../src/fleet.js');
   const fleet = new Fleet({ localTokens: async () => 'x' });
@@ -1335,6 +1336,7 @@ test('the open thread’s family: its children, its parent, and its own header w
   const long = 'A || b' + 'c'.repeat(75);
 
   const lead = view(b, 'lead');
+  assert.equal(lead.threads.find((t) => t.id === 'busy').sa, true, 'a busy child can be grouped under the listed parent');
   assert.deepEqual(lead.fam, {
     id: 'lead',
     me: undefined,

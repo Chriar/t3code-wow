@@ -964,11 +964,12 @@ export class Bridge {
     threads.sort((a, b) => ORDER[a.s] - ORDER[b.s] || Date.parse(b.t.updatedAt) - Date.parse(a.t.updatedAt));
     let settled = 0;
     threads = threads.filter(({ s }) => s !== 'settled' || ++settled <= 30).slice(0, 90);
+    const listed = new Set(threads.map(({ t }) => t.id));
     const list = threads.map(({ t, s }) => {
       usedProjects.add(t.projectId);
       const row = threadRow(t, s, this.views.get(t.id)?.projection, this.busyKids(t));
-      // Marked so the game can leave it under its parent (a setting).
-      if (this.underParent(t)) row.sa = true;
+      // Only let the game hide work the player can still open through its parent.
+      if (this.underParent(t) && listed.has(t._from?.key)) row.sa = true;
       return row;
     });
     for (const p of t3.projects.values()) {
@@ -1393,8 +1394,8 @@ export class Bridge {
   // Whether the game keeps `t` under the thread whose work it is: listed only while
   // busy, and never announced. A task another machine delegated here counts whenever
   // the bridge knows the machine that sent it, even after the sender thread is
-  // archived, deleted, or older-settled; only a task from an unknown machine has
-  // nothing in game to sit under, so it stays listed and announced as the player's.
+  // archived, deleted, or older-settled. Tasks from unknown machines stay listed
+  // and announced as the player's.
   underParent(t) {
     if (!belongsToParent(t)) return false;
     if (t.delegatedFrom == null || t.lineage?.parentThreadId) return true;
