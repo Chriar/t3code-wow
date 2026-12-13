@@ -330,7 +330,7 @@ export class Bridge {
       log(line);
     };
     this.logs = [];
-    this.flavor = flavorOf(config.wowDir);
+    this.flavor = flavorOf(config.wowDir || path.dirname(path.dirname(addonsDir)));
     this.bank = new SlotBank(addonsDir, { slots: config.slots || 1200, interface: FLAVORS[this.flavor]?.interface });
     const installed = this.bank.installedSlotCount();
     if (installed > 0) this.bank.slots = installed;

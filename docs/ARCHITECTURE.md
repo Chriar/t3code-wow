@@ -38,7 +38,7 @@ Classic Era runs the same modern client, and the strip, slots and bells work the
 
 - **`LargeSideTabButtonTemplate`.** Creating a frame from a template the client lacks errors, so the classic look's side tabs fall back to buttons drawn with the spellbook's tab textures.
 - **`INPUT_DEVICE_INTERFACE_TRANSITION`.** Registering an unknown event errors too, so `ns:RegisterEvent` can mark an event optional and skip it where it's missing. Other unknown events still error.
-- **`Game15Font_Shadow`** and the objective tracker's fonts. `Theme.Font` falls back to the closest font Classic Era has.
+- **`Game15Font_Shadow`** and the objective tracker's fonts. `Theme.Font` uses `GameFontHighlightMedium` for group headers. The tracker chooses its own fallback fonts.
 - **The objective tracker.** Classic Era has no `ObjectiveTrackerFrame`, so the T3 Code section stands on its own spot on the screen until it's dragged.
 
 `T3_STUB_FLAVOR=classic_era` runs the headless smoke test against a stub without these, which errors where the client would.

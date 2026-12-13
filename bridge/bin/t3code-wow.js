@@ -93,10 +93,10 @@ function resolveWowDir(args, cfg) {
     throw new Error(`found World of Warcraft at ${wowOnly[0]}, but not WoW: Forever or Classic Era. Install one of them from Battle.net (each is a separate game version), launch it once, then ${RERUN}.${where}`);
   }
   if (prefixes.length) {
-    throw new Error(`found Battle.net (${prefixes[0]}) but no World of Warcraft. Install WoW: Forever from Battle.net, launch it once, then ${RERUN}.${where}`);
+    throw new Error(`found Battle.net (${prefixes[0]}) but no World of Warcraft. Install WoW: Forever or Classic Era from Battle.net, launch it once, then ${RERUN}.${where}`);
   }
-  if (MAC || WIN) throw new Error(`couldn't find World of Warcraft. Install Battle.net from blizzard.com, install WoW: Forever from it and launch it once, then ${RERUN}.${where}`);
-  throw new Error(`couldn't find Battle.net. On Omarchy, install it with omarchy-install-gaming-battlenet; on CachyOS, add Battle.net to Faugus Launcher or Lutris. Then install WoW: Forever from it, launch it once, and ${RERUN}.${where}`);
+  if (MAC || WIN) throw new Error(`couldn't find World of Warcraft. Install Battle.net from blizzard.com, install WoW: Forever or Classic Era from it and launch it once, then ${RERUN}.${where}`);
+  throw new Error(`couldn't find Battle.net. On Omarchy, install it with omarchy-install-gaming-battlenet; on CachyOS, add Battle.net to Faugus Launcher or Lutris. Then install WoW: Forever or Classic Era from it, launch it once, and ${RERUN}.${where}`);
 }
 
 // The bridge runs as a systemd user service on Linux and a launchd agent on macOS.
@@ -539,7 +539,7 @@ async function cmdUninstall(args) {
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   done('Removed the t3code-wow command and its files');
 
-  if (await findWowProcess()) console.log(`\nWorld of Warcraft is running: ${C.b('/reload')} or restart it to finish unloading T3 Code.`);
+  if (await findWowProcess(flavorOf(wowDir))) console.log(`\nWorld of Warcraft is running: ${C.b('/reload')} or restart it to finish unloading T3 Code.`);
 }
 
 async function cmdEnv(args) {
@@ -630,7 +630,7 @@ async function cmdEnv(args) {
 }
 
 function help() {
-  console.log(`${C.b('t3code-wow')} ${VERSION} — T3 Code inside World of Warcraft: Forever
+  console.log(`${C.b('t3code-wow')} ${VERSION} — T3 Code inside World of Warcraft: Forever or Classic Era
 
   t3code-wow install [--wow DIR] [--slots N] [--no-service]
                      Install the addon, its live-update slots and the bridge service

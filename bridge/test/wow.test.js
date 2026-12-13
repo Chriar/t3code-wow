@@ -164,6 +164,8 @@ test('finds Classic Era next to Forever, Forever first, and only its client when
   const wow = path.join(omarchy(), 'drive_c/Program Files (x86)/World of Warcraft');
   touch(path.join(wow, '_classic_era_/WowClassic.exe'));
   assert.deepEqual(findWowInstalls().gameDirs, [path.join(wow, '_classic_era_')]);
+  fs.mkdirSync(path.join(wow, '_forever_/Interface/AddOns'), { recursive: true });
+  assert.equal(findWowInstalls().gameDirs[0], path.join(wow, '_classic_era_'), 'an uninstalled client can leave addons behind');
   touch(path.join(wow, '_forever_/Wow.exe'));
   assert.deepEqual(findWowInstalls().gameDirs, [path.join(wow, '_forever_'), path.join(wow, '_classic_era_')]);
   assert.equal(flavorOf(path.join(wow, '_classic_era_')), '_classic_era_');

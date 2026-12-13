@@ -16,9 +16,11 @@ export const FLAVORS = {
   _classic_era_: { name: 'WoW Classic Era', interface: '11509' },
 };
 
+const ALL_FLAVORS = Object.keys(FLAVORS);
+
 // The flavor folder a game folder is ("_forever_"), or null for an unknown one.
 export function flavorOf(wowDir) {
-  const f = wowDir ? path.basename(wowDir) : '';
+  const f = wowDir ? path.basename(wowDir).toLowerCase() : '';
   return Object.hasOwn(FLAVORS, f) ? f : null;
 }
 
@@ -135,10 +137,9 @@ function battlenetWowDirs(root) {
   return dirs;
 }
 
-const CLIENT_FILES = ['Wow.exe', 'Wow-ARM64.exe', 'WowClassic.exe', 'WowClassic-ARM64.exe', 'World of Warcraft.app', 'World of Warcraft Classic.app', 'Interface'];
+const CLIENT_FILES = ['Wow.exe', 'Wow-ARM64.exe', 'WowClassic.exe', 'WowClassic-ARM64.exe', 'World of Warcraft.app', 'World of Warcraft Classic.app'];
 
-// Whether a flavor folder holds a client (or at least the game's Interface folder),
-// as opposed to one a removed game left behind.
+// Battle.net can leave Interface/AddOns behind after uninstalling the client.
 export function hasClient(dir) {
   return CLIENT_FILES.some((f) => fs.existsSync(path.join(dir, f)));
 }
@@ -146,21 +147,17 @@ export function hasClient(dir) {
 // Sort WoW folders into supported game folders (Forever first, then Classic Era) and
 // WoW installs with none of them.
 function classify(wowDirs, gameDirs, wowOnly) {
-  const found = [];
   for (const wow of wowDirs) {
     if (!fs.existsSync(wow)) continue;
     let any = false;
-    for (const flavor of Object.keys(FLAVORS)) {
+    for (const flavor of ALL_FLAVORS) {
       const dir = path.join(wow, flavor);
-      if (!hasClient(dir)) continue;
+      if (!hasClient(dir) && !fs.existsSync(path.join(dir, 'Interface'))) continue;
       any = true;
-      if (!gameDirs.includes(dir) && !found.includes(dir)) found.push(dir);
+      if (!gameDirs.includes(dir)) gameDirs.push(dir);
     }
     if (!any && !wowOnly.includes(wow)) wowOnly.push(wow);
   }
-  const rank = (d) => Object.keys(FLAVORS).indexOf(path.basename(d));
-  gameDirs.push(...found);
-  gameDirs.sort((a, b) => rank(a) - rank(b));
 }
 
 function linuxInstalls() {
@@ -235,6 +232,9 @@ const INSTALLS = { darwin: macInstalls, win32: winInstalls };
 // { gameDirs: [...supported game folders, Forever first], wowOnly: [...WoW installs with none], prefixes: [...where Battle.net is] }
 export function findWowInstalls({ platform = process.platform, system } = {}) {
   const { gameDirs, wowOnly, prefixes } = (INSTALLS[platform] || linuxInstalls)(system);
+  // Keep Interface-only installs as a fallback for clients with unfamiliar names.
+  const rank = (dir) => (hasClient(dir) ? 0 : ALL_FLAVORS.length) + ALL_FLAVORS.indexOf(flavorOf(dir));
+  gameDirs.sort((a, b) => rank(a) - rank(b));
   return { gameDirs, wowOnly: wowOnly.filter((w) => !gameDirs.some((f) => f.startsWith(w + path.sep))), prefixes };
 }
 
@@ -248,8 +248,6 @@ export function addonsDir(wowDir) {
 
 // The client's process names on Windows, x86 and ARM (Classic clients are WowClassic).
 const WIN_CLIENT_NAMES = ['Wow', 'Wow-arm64', 'WowClassic', 'WowClassic-arm64'];
-
-const ALL_FLAVORS = Object.keys(FLAVORS);
 
 // A supported client's command line under Wine: Wow.exe or WowClassic.exe, or their
 // -ARM64 builds on ARM (Battle.net installs Wow-ARM64.exe and launches it as
