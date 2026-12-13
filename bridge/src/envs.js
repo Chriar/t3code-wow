@@ -30,7 +30,7 @@ export async function identify(url, timeoutMs = 6000) {
   return res.json();
 }
 
-// Find a machine's HTTPS address through Tailscale (its MagicDNS name).
+// Find the machine on Tailscale. Try HTTPS before the server's own port.
 export async function discoverTailscale(host) {
   let status;
   try {
@@ -60,15 +60,17 @@ const shq = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
 
 // A shell command for the remote machine that runs its `t3` CLI with `args` (a list): the
 // desktop app's, or one on PATH, or else a headless server's (`t3 serve` installed as a
-// service keeps it under ~/.t3/runtime/versions/<version>/, the newest one running).
+// service keeps it under ~/.t3/runtime/versions/<version>/, newest installed first).
 export function remoteT3(args) {
-  return [
+  const script = [
     'T3=;',
     'for t in "$HOME/.local/bin/t3" "$HOME/.t3/bin/t3" t3; do command -v "$t" >/dev/null 2>&1 && { T3=$t; break; }; done;',
     '[ -n "$T3" ] || T3=$(ls -d "$HOME"/.t3/runtime/versions/*/t3 2>/dev/null | sort -V | tail -n 1);',
     '[ -n "$T3" ] || { echo "t3 not found on this machine" >&2; exit 127; };',
     `exec "$T3" ${args.map(shq).join(' ')}`,
   ].join(' ');
+  // SSH passes the command to the user's login shell, which may not be POSIX.
+  return `sh -c ${shq(script)}`;
 }
 
 // Mint a session token on the remote machine with its own `t3` CLI.

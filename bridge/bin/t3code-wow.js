@@ -571,21 +571,27 @@ async function cmdEnv(args) {
     const ssh = args.ssh ? String(args.ssh) : host;
     const urls = [];
     for (const u of [].concat(args.url || [])) urls.push(String(u).replace(/\/?$/, '/'));
-    if (!urls.length) urls.push(...(await discoverTailscale(host)));
+    const discover = !urls.length && !/^https?:/.test(host);
+    if (discover) urls.push(...(await discoverTailscale(host)));
     if (!urls.length && /^https?:/.test(host)) urls.push(host);
     if (!urls.length) throw new Error(`couldn't find ${host} on Tailscale; pass --url with its T3 Code address (Settings > Connections on that machine)`);
     let ident;
-    let good = [];
+    const good = [];
+    const errors = [];
     for (const url of urls) {
       try {
         const id = await identify(url);
         if (ident && id.environmentId !== ident.environmentId) continue;
         ident = ident || id;
         good.push(url);
+        // Automatic discovery prefers HTTPS. Don't probe or save the direct
+        // port when that worked. Keep all explicitly supplied addresses.
+        if (discover) break;
       } catch (err) {
-        console.log(C.y(`  ${url}: ${err.message}`));
+        errors.push(`  ${url}: ${err.message}`);
       }
     }
+    if (!ident || !discover) for (const error of errors) console.log(C.y(error));
     if (!ident) throw new Error(`no T3 Code server answered at ${urls.join(', ')}`);
     if (ident.orchestrationProtocolVersion !== 2) throw new Error(`${ident.label} runs an incompatible T3 Code (protocol ${ident.orchestrationProtocolVersion}); update it`);
     const local = JSON.parse(await (await fetch(new URL('/.well-known/t3/environment', JSON.parse(fs.readFileSync(path.join(process.env.T3CODE_HOME || path.join(os.homedir(), '.t3'), 'userdata', 'server-runtime.json'), 'utf8')).origin))).text());
