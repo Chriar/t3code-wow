@@ -27,12 +27,12 @@ local function HideTransportSlots(provider)
 	if not provider or not provider.EnumerateEntireRange then return end
 
 	-- Collect first: never change the tree while enumerating it.
-	local byParent, flat = {}, {}
+	local byParent, flat, other = {}, {}, {}
 	for _, node in provider:EnumerateEntireRange() do
 		local data = node.GetData and node:GetData() or node
 		if type(data) == "table" and data.addonIndex and IsSlot(data.addonIndex) then
 			local parent = node.parent
-			if parent and parent.nodes then
+			if parent and parent.nodes and provider.Invalidate then
 				local set = byParent[parent]
 				if not set then
 					set = { count = 0, nodes = {} }
@@ -40,6 +40,8 @@ local function HideTransportSlots(provider)
 				end
 				set.count = set.count + 1
 				set.nodes[node] = true
+			elseif node.GetData then
+				other[#other + 1] = node
 			else
 				flat[#flat + 1] = data
 			end
@@ -47,7 +49,6 @@ local function HideTransportSlots(provider)
 	end
 
 	-- Tree provider: detach the slot nodes without per-node invalidation.
-	local changed = false
 	for parent, set in pairs(byParent) do
 		if set.count == #parent.nodes then
 			-- Every child is a slot (the T3Code group): drop them all at once.
@@ -59,17 +60,15 @@ local function HideTransportSlots(provider)
 			end
 			parent.nodes = kept
 		end
-		changed = true
 	end
-	if changed and provider.Invalidate then
+	if next(byParent) then
 		provider:Invalidate() -- one list update instead of one per slot
 	end
 
-	-- Flat provider (not used by this client's list, kept as a fallback):
-	-- a single Remove call fires one size-changed event.
-	if #flat > 0 and provider.Remove then
-		provider:Remove(unpack(flat))
-	end
+	if not provider.Remove then return end
+	-- Older trees need the original per-node removal. Flat lists take a batch.
+	for _, node in ipairs(other) do provider:Remove(node) end
+	if #flat > 0 then provider:Remove(unpack(flat)) end
 end
 
 local hookedScrollBox

@@ -394,15 +394,13 @@ _G.CreateDataProvider = function(items)
 end
 -- The tree data provider the AddOns list uses. As in the client, every Insert and
 -- Remove on a node invalidates the provider, and a ScrollBox showing it answers each
--- invalidation with an immediate full update. `invalidations` counts them.
+-- invalidation with an immediate full update.
 local TreeNode = {}
 TreeNode.__index = TreeNode
 local function NewTreeNode(dp, parent, data)
 	return setmetatable({ nodes = {}, dataProvider = dp, parent = parent, data = data }, TreeNode)
 end
 function TreeNode:GetData() return self.data end
-function TreeNode:GetNodes() return self.nodes end
-function TreeNode:GetParent() return self.parent end
 function TreeNode:Insert(data)
 	local node = NewTreeNode(self.dataProvider, self, data)
 	table.insert(self.nodes, node)
@@ -418,14 +416,12 @@ function TreeNode:Remove(node, skipInvalidation)
 		end
 	end
 end
-function TreeNode:Flush() self.nodes = {} self.dataProvider:Invalidate() end
 _G.CreateTreeDataProvider = function()
-	local dp = { invalidations = 0 }
+	local dp = {}
 	dp.node = NewTreeNode(dp, nil, nil)
 	function dp:Insert(data) return self.node:Insert(data) end
 	function dp:Remove(node) if node then node.parent:Remove(node) end end
 	function dp:Invalidate()
-		self.invalidations = self.invalidations + 1
 		if self.onInvalidate then self.onInvalidate() end
 	end
 	function dp:EnumerateEntireRange()
