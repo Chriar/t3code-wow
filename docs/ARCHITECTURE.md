@@ -96,14 +96,7 @@ find it only when their capture starts at the game's corner; a border of a pixel
 little past the inset, so a border or scaling quirk doesn't break it, and a strip an
 older addon draws in the corner itself is found too.
 
-A game that renders below the display's resolution is scaled up by the system, so its
-cells land a fraction of a pixel apart, blended at their edges: Classic Era fullscreen
-on a Mac drew 2560x1600 on a 2880x1800 panel, 3.375 pixels per cell with the inset at
-about 10. When no whole-pixel size reads, the bridge tries spacings from 2 to 8 in
-sixteenths of a pixel, only at offsets that put the magic's first two cells on matching
-pixels, and takes a candidate only when a whole frame reads: blurred cells can spell the
-magic at a wrong spacing. The capture is sized for cells up to 4 pixels, so a game the
-system scales up by more than a third doesn't fit.
+A game that renders below the display's resolution can put the cells a fraction of a pixel apart. Classic Era at 2560x1600 on a 2880x1800 Mac panel drew them 3.375 pixels apart. When whole pixels fail, the bridge tries spacings in sixteenths of a pixel where the first two cells match, then checks finer spacings around each candidate. Each reading uses its own header and checksum. An isolated checksum match during refinement has to read the same at a nearby spacing. The bridge still authenticates every encrypted frame. The capture fits cells up to 4 pixels apart, so scaling up by more than a third can clip the strip.
 
 The payload is records separated by `RS` (0x1E), with fields separated by `US` (0x1F):
 

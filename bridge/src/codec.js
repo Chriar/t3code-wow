@@ -128,6 +128,7 @@ const FIRST_CELL = MAGIC[0] >> (8 - BITS);
 // The cells the magic fills completely, for a quick look along the first row before a
 // whole header is read.
 const MAGIC_CELLS = bytesToCells(MAGIC).slice(0, Math.floor((MAGIC.length * 8) / BITS));
+const PITCH_STEP = 1 / 16;
 
 function magicAt(img, ox, oy, p) {
   const y = oy + Math.floor(p / 2);
@@ -208,7 +209,7 @@ export function locate(img, hint, { searchY = 0, accept = () => true } = {}) {
       }
     }
   }
-  for (let pitch = MIN_PITCH; pitch <= MAX_PITCH && firsts.length; pitch += 1 / 16) {
+  for (let pitch = MIN_PITCH; pitch <= MAX_PITCH && firsts.length; pitch += PITCH_STEP) {
     if (Number.isInteger(pitch)) continue;
     const cell = Math.round(pitch);
     const reach = reachOf(pitch);
@@ -229,25 +230,25 @@ export function locate(img, hint, { searchY = 0, accept = () => true } = {}) {
 
 // Returns { version, seq, payload (Buffer), geo } or { error, geo } or null when no strip is visible.
 export function decodeImage(img, hint, opts) {
-  const read = (geo) => {
-    const head = headerAt(img, geo);
-    if (!head) return null;
-    if (head.len > MAX_PAYLOAD) return { error: 'bad length', geo };
-    const total = HEADER_BYTES + head.len + 2;
-    const out = readFrame(img, geo, head, total);
-    return out.error === 'checksum mismatch' ? refinePitch(img, geo) || out : out;
-  };
-  let accepted = null;
-  const geo = locate(img, hint, {
+  let result = null;
+  const tried = new Set();
+  locate(img, hint, {
     ...opts,
-    accept: (g) => {
-      const out = read(g);
-      if (out && !out.error) accepted = out;
-      return !!accepted;
+    accept: (geo) => {
+      // Neighbouring offsets often have the same centre. A damaged strip can
+      // otherwise cost several full searches of the same spacings per poll.
+      const key = `${geo.ox},${geo.oy},${geo.pitch ?? geo.cell}`;
+      if (tried.has(key)) return false;
+      tried.add(key);
+      const head = headerAt(img, geo);
+      if (!head) return false;
+      const out = head.len > MAX_PAYLOAD ? { error: 'bad length', geo } : readFrame(img, geo, head, HEADER_BYTES + head.len + 2);
+      const frame = out.error === 'checksum mismatch' ? refinePitch(img, geo) || out : out;
+      if (!result || !frame.error) result = frame;
+      return !frame.error;
     },
   });
-  if (!geo) return null;
-  return accepted || read(geo);
+  return result;
 }
 
 function readFrame(img, geo, head, total) {
@@ -260,19 +261,35 @@ function readFrame(img, geo, head, total) {
 }
 
 // The squares drift when the cell spacing isn't a whole number of pixels. Try spacings
-// within 2% of the found spacing and keep the middle of the range that reads
+// up to halfway to the next candidate and keep the middle of the range that reads
 // cleanly, so the next frame (and longer ones) have the most margin either side.
 // Each spacing reads its own header: the one first found may have misread the sequence
 // or the length.
 function refinePitch(img, geo) {
   const ok = [];
   const base = geo.pitch ?? geo.cell;
-  for (let p = base * 0.98; p <= base * 1.02; p += base / 1000) {
+  const step = base / 1000;
+  const steps = Math.ceil(PITCH_STEP / 2 / step);
+  for (let i = -steps; i <= steps; i++) {
+    if (!i) continue; // Already read at the original spacing.
+    const p = base + i * step;
     const g = { ox: geo.ox, oy: geo.oy, cell: geo.cell, pitch: p };
     const head = headerAt(img, g);
     if (!head || head.len > MAX_PAYLOAD) continue;
     const out = readFrame(img, g, head, HEADER_BYTES + head.len + 2);
     if (!out.error) ok.push(out);
+  }
+  // A single checksum hit among hundreds of guesses can be a coincidence.
+  // Check it again a fraction of a pixel away at the far edge of the strip.
+  if (ok.length === 1) {
+    const frame = ok[0];
+    for (const delta of [-step / 2, step / 2]) {
+      const g = { ...frame.geo, pitch: frame.geo.pitch + delta };
+      const head = headerAt(img, g);
+      if (head?.seq !== frame.seq || head.version !== frame.version || head.len !== frame.payload.length) continue;
+      if (readFrame(img, g, head, HEADER_BYTES + head.len + 2).payload?.equals(frame.payload)) return frame;
+    }
+    return null;
   }
   return ok.length ? ok[Math.floor(ok.length / 2)] : null;
 }

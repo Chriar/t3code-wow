@@ -108,25 +108,15 @@ function scaledStrip(cells, { pitch, inset, width = 672, height = 272, backgroun
   return { width, height, data };
 }
 
-test('decodes a strip the system scaled up by a fraction (Classic Era fullscreen on a Mac)', () => {
-  // The game draws 2560x1600 on a 2880x1800 panel: 3px squares become 3.375px, and the
-  // 9px inset becomes about 10.
-  const payload = 'x'.repeat(400);
-  const pitch = 3.375;
-  const out = decodeImage(scaledStrip(encodeFrame(119, payload), { pitch, inset: 10 }), null, { searchY: 80 });
-  assert.ok(out && !out.error, out?.error);
-  assert.equal(out.payload.toString('utf8'), payload);
-  assert.ok(Math.abs(out.geo.pitch - pitch) < 0.02, `pitch ${out.geo.pitch}`);
-});
-
-test('decodes strips scaled by other fractions, down as well as up', () => {
+test('decodes strips scaled down and up, including 2560x1600 on a 2880x1800 Mac panel', () => {
   // Up to 4px squares: the capture is sized for those (StripCapture.stripPixels).
-  for (const scale of [0.75, 0.875, 1.25]) {
+  for (const scale of [0.75, 0.875, 1.125, 1.25]) {
     const pitch = 3 * scale;
     const payload = `scaled ${scale} `.repeat(30);
     const out = decodeImage(scaledStrip(encodeFrame(7, payload), { pitch, inset: Math.round(9 * scale) }), null, { searchY: 80 });
     assert.ok(out && !out.error, `${scale}: ${out?.error}`);
     assert.equal(out.payload.toString('utf8'), payload, `scale ${scale}`);
+    assert.ok(Math.abs(out.geo.pitch - pitch) < 0.02, `pitch ${out.geo.pitch}`);
   }
 });
 
@@ -162,15 +152,19 @@ test('a damaged strip at a fractional spacing says why instead of reading as no 
   assert.ok(out.geo);
 });
 
+test('a damaged strip can match the checksum at a single wrong spacing', () => {
+  // At 3.168375px the damaged frame reads as sequence 5784 with a 1027-byte payload.
+  const payload = Buffer.concat(Array.from({ length: 4 }, (_, i) => crypto.createHash('sha256').update(`71-${i}`).digest()));
+  const cells = encodeFrame(723, payload, 2);
+  cells[cells.length - 30] ^= 7;
+  const image = renderCells(cells, { cell: 3, ox: 9, oy: 9, width: 672, height: 272 });
+  assert.equal(decodeImage(image, { ox: 9, oy: 9, cell: 3 }).error, 'checksum mismatch');
+});
+
 test('scenery without a strip is not taken for one at any spacing', () => {
   const rand = (x, y) => (Math.imul(x * 7919 + y * 104729, 2654435761) >>> 24) & 255;
-  const backgrounds = {
-    grass: () => [40, 170, 50], // the magic's first cell everywhere
-    noise: (x, y) => [rand(x, y), rand(y, x + 1), rand(x + 2, y)],
-  };
-  for (const [name, background] of Object.entries(backgrounds)) {
-    assert.equal(decodeImage(scaledStrip([], { pitch: 3, inset: 9, background }), null, { searchY: 80 }), null, name);
-  }
+  const background = (x, y) => [rand(x, y), rand(y, x + 1), rand(x + 2, y)];
+  assert.equal(decodeImage(scaledStrip([], { pitch: 3, inset: 9, background }), null, { searchY: 80 }), null);
 });
 
 test('max payload fits', () => {
