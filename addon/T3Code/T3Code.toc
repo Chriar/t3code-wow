@@ -1,9 +1,9 @@
-## Interface: 16001
+## Interface: 16001, 11509
 ## Title: T3 Code
 ## Group: T3Code
 ## Notes: Watch and run your T3 Code agent threads from inside the game. Needs the t3code-wow bridge running on this computer.
 ## Author: Ryan Hughes
-## Version: 0.6.0
+## Version: 0.7.0
 ## X-License: MIT
 ## X-Website: https://github.com/ryanrhughes/t3code-wow
 ## IconTexture: Interface\AddOns\T3Code\Media\icon

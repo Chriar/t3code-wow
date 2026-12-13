@@ -28,6 +28,21 @@ Measured on live Forever 1.60.1 clients (TOC 16001) by
 4. SavedVariables are only written on `/reload` or logout, and `ReloadUI()` needs a
    key press or click.
 
+## Game versions
+
+The addon runs in WoW: Forever (TOC 16001) and WoW Classic Era (TOC 11509). Battle.net installs each in its own folder under World of Warcraft (`_forever_`, `_classic_era_`), and `FLAVORS` in `wow.js` lists them. The installer prefers Forever when both are there, and `--wow` picks a folder. The bridge watches only the client of the version it was installed into: `Wow.exe` or `WowClassic.exe` under Wine and on Windows (or their `-arm64` builds), and the app bundle in that folder on macOS.
+
+The addon's TOC lists both interface versions (`## Interface: 16001, 11509`). A slot's TOC carries only the version of the game it was installed into, so Forever's slots keep the fingerprint described under "slots and signals" below. Classic Era's slots share a fingerprint of their own, which also matches nothing on CurseForge: a WowUp-CF rescan of Classic Era with all 1,200 slots installed showed one "T3 Code" entry and no slot.
+
+Classic Era runs the same modern client, and the strip, slots and bells work there as on Forever (checked in game on one Mac with Classic Era 1.15.9). Its interface lacks a few things Forever has, which the addon handles where it uses them:
+
+- **`LargeSideTabButtonTemplate`.** Creating a frame from a template the client lacks errors, so the classic look's side tabs fall back to buttons drawn with the spellbook's tab textures.
+- **`INPUT_DEVICE_INTERFACE_TRANSITION`.** Registering an unknown event errors too, so `ns:RegisterEvent` can mark an event optional and skip it where it's missing. Other unknown events still error.
+- **`Game15Font_Shadow`** and the objective tracker's fonts. `Theme.Font` uses `GameFontHighlightMedium` for group headers. The tracker chooses its own fallback fonts.
+- **The objective tracker.** Classic Era has no `ObjectiveTrackerFrame`, so the T3 Code section stands on its own spot on the screen until it's dragged.
+
+`T3_STUB_FLAVOR=classic_era` runs the headless smoke test against a stub without these, which errors where the client would.
+
 ## Game → bridge: the strip
 
 `Codec.lua` and `codec.js` share one frame format:
@@ -80,6 +95,8 @@ find it only when their capture starts at the game's corner; a border of a pixel
 (a windowed game on KDE Plasma, say) hides it from them until the bridge is updated. The bridge searches cell sizes 2–8 and offsets from the corner to a
 little past the inset, so a border or scaling quirk doesn't break it, and a strip an
 older addon draws in the corner itself is found too.
+
+A game that renders below the display's resolution can put the cells a fraction of a pixel apart. Classic Era at 2560x1600 on a 2880x1800 Mac panel drew them 3.375 pixels apart. When whole pixels fail, the bridge tries spacings in sixteenths of a pixel where the first two cells match, then checks finer spacings around each candidate. Each reading uses its own header and checksum. An isolated checksum match during refinement has to read the same at a nearby spacing. The bridge still authenticates every encrypted frame. The capture fits cells up to 4 pixels apart, so scaling up by more than a third can clip the strip.
 
 The payload is records separated by `RS` (0x1E), with fields separated by `US` (0x1F):
 
@@ -151,7 +168,7 @@ A publish works like this:
    question or approval, usage, bridge status, command results and the ack. The
    model list rides along only when the addon's `modelsHash` is out of date.
    It is grouped per machine and provider, and each model points at one of a few shared sets of reasoning levels instead of carrying its own. Each provider also carries its slash commands and skills, which the message box suggests when the player types `/` or `$`. Threads carry their reasoning level (`re`), projects the level their default model uses (`de`).
-   The open thread's family (`fam`) is a part of its own. `up` is the thread it came from: the thread that started a subagent, a fork's source, a side chat's thread, or the thread on another machine that sent it here. `kids` are the threads it started, in the order they started. Each carries a title, a status, its kind (`sub`, `fork`, `side`, `sent`) and its machine when that's another one. A sender on a machine the bridge doesn't know has no id, so the game shows it but can't open it. When the open thread isn't in the list (an idle subagent), `me` carries its list row, so the window still has its header. The family leaves out activity, message text and update times, so it only changes when a relative's title or status does, or a relative comes or goes. It's absent when there's nothing to show.
+   The open thread's family (`fam`) is a part of its own. `up` is the thread it came from: the thread that started a subagent, a fork's source, a side chat's thread, or the thread on another machine that sent it here. `kids` are the threads it started, in the order they started. Each carries a title, a status, its kind (`sub`, `fork`, `side`, `sent`) and its machine when that's another one. A sender on a machine the bridge doesn't know has no id, so the game shows it but can't open it. When the open thread isn't in the list (an idle subagent), `me` carries its list row, so the window still has its header. A running subagent’s row carries `sa` when its parent is also listed, so the game can leave it under its parent when the player turns off "List running subagents on their own"; it's still listed while it needs the player. The family leaves out activity, message text and update times, so it only changes when a relative's title or status does, or a relative comes or goes. It's absent when there's nothing to show.
    `speech` says whether the desktop voice is reading (`on`) and the last `speak`, `say` or `hush` the bridge acted on (`cmd`). The window's speaker buttons follow it once it covers the player's latest click, so the button that started a reading stops it. It is sent with every update, and an addon whose bridge doesn't send it never shows a reading. A bridge that starts again counts every command the last one received as acted on, and until it hears the window its updates acknowledge nothing, so they cover every click that has already gone: a speaker left red by a bridge restarted mid-reading goes back. A reading's start costs no publish: one a command started goes out with the update for that command, and an announcement's with the next update. Its end costs one publish while the window is open and the addon was told it started, and waits for the next update otherwise; opening the window sends one if the addon was told a reading goes on that has ended since. The game's own voice needs none of this: the addon takes the first utterance `VOICE_CHAT_TTS_PLAYBACK_STARTED` names after its `SpeakText` as its own, and only that utterance's `_FINISHED` or `_FAILED`, or another utterance starting over it, ends the reading.
 2. Write it to the slots the addon will load next (from its last confirmed position
    to a little past the bridge's prediction) and to slots 1–3 (what a `/reload`

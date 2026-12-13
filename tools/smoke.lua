@@ -1354,22 +1354,33 @@ do
 		return false
 	end
 	WOWSTUB.Tick(0.3)
-	check(ns.Tracker.attached == "below" and anchoredTo(ObjectiveTrackerFrame.NineSlice), "tracker section sits under the quests: " .. tostring(ns.Tracker.attached))
-	check(f:GetWidth() == 280, "same width as the objective tracker")
-	ObjectiveTrackerFrame.isCollapsed = true
-	for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-	check(ns.Tracker.attached == "header" and anchoredTo(ObjectiveTrackerFrame.Header), "under the header when All Objectives is collapsed")
-	ObjectiveTrackerFrame.isCollapsed = nil
-	ObjectiveTrackerFrame._shown = false
-	for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-	check(ns.Tracker.attached == "replace", "takes the tracker's place when it's empty")
-	ObjectiveTrackerFrame._shown = true
-	ns.db.settings.trackerPoint = { "CENTER", "CENTER", 10, 10 }
-	for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-	check(ns.Tracker.attached == "custom", "a dragged position is kept")
-	ns.db.settings.trackerPoint = nil
-	for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
-	check(ns.Tracker.attached == "below", "reset reattaches it")
+	if WOWSTUB.flavor == "classic_era" then
+		-- No objective tracker to follow: a spot of its own on the screen, until dragged.
+		check(ns.Tracker.attached == "screen" and anchoredTo(UIParent), "Classic Era: tracker section stands on its own: " .. tostring(ns.Tracker.attached))
+		ns.db.settings.trackerPoint = { "CENTER", "CENTER", 10, 10 }
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "custom", "Classic Era: a dragged position is kept")
+		ns.db.settings.trackerPoint = nil
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "screen", "Classic Era: reset puts it back")
+	else
+		check(ns.Tracker.attached == "below" and anchoredTo(ObjectiveTrackerFrame.NineSlice), "tracker section sits under the quests: " .. tostring(ns.Tracker.attached))
+		check(f:GetWidth() == 280, "same width as the objective tracker")
+		ObjectiveTrackerFrame.isCollapsed = true
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "header" and anchoredTo(ObjectiveTrackerFrame.Header), "under the header when All Objectives is collapsed")
+		ObjectiveTrackerFrame.isCollapsed = nil
+		ObjectiveTrackerFrame._shown = false
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "replace", "takes the tracker's place when it's empty")
+		ObjectiveTrackerFrame._shown = true
+		ns.db.settings.trackerPoint = { "CENTER", "CENTER", 10, 10 }
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "custom", "a dragged position is kept")
+		ns.db.settings.trackerPoint = nil
+		for _, t in ipairs(WOWSTUB.tickers) do t.fn() end
+		check(ns.Tracker.attached == "below", "reset reattaches it")
+	end
 
 	-- A link that goes stale on its own clock, with no update arriving to say so, still
 	-- reaches the tracker: the once-a-second tick notices the state changed.
@@ -2051,6 +2062,95 @@ do
 	end
 	check(okAll, "a cut title keeps whole characters and as much as fits")
 	check(maxCalls <= 8, "trimming a title measures it a handful of times: " .. maxCalls)
+end
+
+-- The game's AddOns list hides the live-update slots with one list update, not one per
+-- slot: the list is rebuilt on every open, search keystroke and enable/disable click.
+do
+	local redraws = 0
+	local box = {}
+	function box:SetDataProvider(dp)
+		self.dp = dp
+		dp.onInvalidate = function() redraws = redraws + 1 end
+		redraws = redraws + 1
+	end
+	function box:GetDataProvider() return self.dp end
+	_G.AddonList = { ScrollBox = box }
+	Stub.Fire("ADDON_LOADED", "Blizzard_AddOnList")
+
+	-- Laid out as AddonList_Update builds it: plain addons, a group with its children,
+	-- T3Code with the slots grouped under it, and one slot at the top level (the
+	-- client's fallback for a child whose group it can't find).
+	local SLOTS = 1200
+	local names = Stub.addonNames
+	for k in pairs(names) do names[k] = nil end
+	local function build(withSlots)
+		local dp = CreateTreeDataProvider()
+		for i = 1, 20 do names[i] = "Addon" .. i dp:Insert({ addonIndex = i }) end
+		names[21] = "DBM-Core"
+		local dbm = dp:Insert({ addonIndex = 21 })
+		for i = 22, 24 do names[i] = "DBM-Child" .. i dbm:Insert({ addonIndex = i }) end
+		names[25] = "T3Code"
+		local t3 = dp:Insert({ addonIndex = 25 })
+		if withSlots then
+			for n = 1, SLOTS - 1 do names[25 + n] = ("T3Code_S%03d"):format(n) t3:Insert({ addonIndex = 25 + n }) end
+			names[25 + SLOTS] = ("T3Code_S%03d"):format(SLOTS)
+			dp:Insert({ addonIndex = 25 + SLOTS })
+		end
+		return dp
+	end
+	local function rows(dp)
+		local all, slots = 0, 0
+		for _, node in dp:EnumerateEntireRange() do
+			all = all + 1
+			if names[node:GetData().addonIndex]:match("^T3Code_S%d+$") then slots = slots + 1 end
+		end
+		return all, slots
+	end
+
+	local dp = build(true)
+	redraws = 0
+	AddonList.ScrollBox:SetDataProvider(dp)
+	local all, slots = rows(dp)
+	check(slots == 0, "the AddOns list hides every live-update slot")
+	check(all == 25, "the AddOns list keeps every other addon: " .. all)
+	check(#dp.node.nodes[21].nodes == 3, "a group's own children stay under it")
+	check(redraws <= 2, "hiding " .. SLOTS .. " slots costs one list update, not one per slot: " .. redraws)
+
+	-- A search that matches no slot leaves the list alone.
+	dp = build(false)
+	redraws = 0
+	AddonList.ScrollBox:SetDataProvider(dp)
+	check(redraws == 1, "a list without slots isn't updated again: " .. redraws)
+	_G.AddonList = nil
+end
+
+-- A running subagent: its own row by default, left under its parent with the setting
+-- off, and listed either way while it needs the player.
+do
+	local kid = { id = "kid", title = "Kid", p = ns.Store.data.threads[1].p, s = "working", l = "Working", sa = true }
+	table.insert(ns.Store.data.threads, kid)
+	ns.Store:Apply(ns.Store.data)
+	local function listed()
+		for _, t in ipairs(ns.Store:Groups("all").working) do if t.id == "kid" then return true end end
+		for _, t in ipairs(ns.Store:Groups("all").open) do if t.id == "kid" then return true end end
+		return false
+	end
+	local function active()
+		for _, t in ipairs(ns.Store:Active()) do if t.id == "kid" then return true end end
+		return false
+	end
+	check(listed() and active(), "a running subagent is listed by default")
+	ns.db.settings.subagentRows = false
+	check(not listed() and not active(), "with the setting off it stays under its parent")
+	check(ns.Store:Thread("kid") == kid, "and still has its header when opened")
+	kid.s = "input"
+	check(listed() and active(), "but is listed while it needs the player")
+	kid.s = "plan"
+	check(listed() and active(), "a plan awaiting review is listed too")
+	ns.db.settings.subagentRows = true
+	table.remove(ns.Store.data.threads)
+	ns.Store:Apply(ns.Store.data)
 end
 
 -- Exhaustion

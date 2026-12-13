@@ -23,11 +23,11 @@ import { tokenProvider } from './auth.js';
 import { snoozeChoices, snoozedUntil, parseCustomSnooze, describeWhen } from './snooze.js';
 import { Voice } from './voice.js';
 import { OmarchyUsage, mergeUsage } from './usage.js';
-import { findWowProcess, processKey } from './wow.js';
+import { findWowProcess, processKey, flavorOf, FLAVORS } from './wow.js';
 import { markdownToWow, markdownToSpeech, firstLine, escapeWow } from './format.js';
 import { loadOrCreateKey, deriveKeys, open as openSealed, ENCRYPTED_VERSION } from './strip-crypto.js';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.7.0';
 export const STATE_DIR = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 't3code-wow');
 
 const sec = (iso) => (iso ? Math.floor(Date.parse(iso) / 1000) : undefined);
@@ -330,7 +330,8 @@ export class Bridge {
       log(line);
     };
     this.logs = [];
-    this.bank = new SlotBank(addonsDir, { slots: config.slots || 1200 });
+    this.flavor = flavorOf(config.wowDir || path.dirname(path.dirname(addonsDir)));
+    this.bank = new SlotBank(addonsDir, { slots: config.slots || 1200, interface: FLAVORS[this.flavor]?.interface });
     const installed = this.bank.installedSlotCount();
     if (installed > 0) this.bank.slots = installed;
     this.capture = new StripCapture({ log: this.log, backend: config.capture?.backend || 'auto', region: config.capture?.region || null });
@@ -430,7 +431,7 @@ export class Bridge {
   }
 
   checkProcess() {
-    this.checkInFlight ??= findWowProcess()
+    this.checkInFlight ??= findWowProcess(this.flavor)
       .then((proc) => this.onProcess(proc))
       .finally(() => {
         this.checkInFlight = null;
@@ -963,9 +964,13 @@ export class Bridge {
     threads.sort((a, b) => ORDER[a.s] - ORDER[b.s] || Date.parse(b.t.updatedAt) - Date.parse(a.t.updatedAt));
     let settled = 0;
     threads = threads.filter(({ s }) => s !== 'settled' || ++settled <= 30).slice(0, 90);
+    const listed = new Set(threads.map(({ t }) => t.id));
     const list = threads.map(({ t, s }) => {
       usedProjects.add(t.projectId);
-      return threadRow(t, s, this.views.get(t.id)?.projection, this.busyKids(t));
+      const row = threadRow(t, s, this.views.get(t.id)?.projection, this.busyKids(t));
+      // Only let the game hide work the player can still open through its parent.
+      if (this.underParent(t) && listed.has(t._from?.key)) row.sa = true;
+      return row;
     });
     for (const p of t3.projects.values()) {
       if (p.archivedAt) continue;
@@ -1386,15 +1391,15 @@ export class Bridge {
     return true;
   }
 
-  // Whether the game keeps `t` under the thread whose work it is, as T3 Code's sidebar
-  // does: listed only while busy, and never announced. A task another machine delegated
-  // here counts only while its sender is a thread this bridge knows and isn't archived;
-  // otherwise nothing in game leads to it, so it's listed and announced as the player's.
+  // Whether the game keeps `t` under the thread whose work it is: listed only while
+  // busy, and never announced. A task another machine delegated here counts whenever
+  // the bridge knows the machine that sent it, even after the sender thread is
+  // archived, deleted, or older-settled. Tasks from unknown machines stay listed
+  // and announced as the player's.
   underParent(t) {
     if (!belongsToParent(t)) return false;
     if (t.delegatedFrom == null || t.lineage?.parentThreadId) return true;
-    const sender = t._from?.key ? this.t3.threads.get(t._from.key) : null;
-    return Boolean(sender && !sender.archivedAt);
+    return Boolean(t._from?.key);
   }
 
   writeStatus() {

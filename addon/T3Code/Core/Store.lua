@@ -162,7 +162,7 @@ function Store:Groups(projectFilter, query)
 		if match and query and query ~= "" then
 			match = t.title:lower():find(query, 1, true) or self:ProjectName(t.p):lower():find(query, 1, true)
 		end
-		if match then
+		if match and Store.Listed(t) then
 			local g = GROUP_OF[t.s] or "open"
 			table.insert(groups[g], t)
 		end
@@ -170,10 +170,15 @@ function Store:Groups(projectFilter, query)
 	return groups
 end
 
+-- The bridge marks a child with `sa` only when its parent is in the list too.
+function Store.Listed(t)
+	return not t.sa or ns.db.settings.subagentRows or t.s == "input" or t.s == "plan"
+end
+
 function Store:Active()
 	local list = {}
 	for _, t in ipairs(self.data.threads) do
-		if t.s == "working" or t.s == "input" or t.s == "plan" or t.s == "waiting" then table.insert(list, t) end
+		if (t.s == "working" or t.s == "input" or t.s == "plan" or t.s == "waiting") and Store.Listed(t) then table.insert(list, t) end
 	end
 	return list
 end

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// t3code-wow: install and run the T3 Code bridge for World of Warcraft: Forever.
+// t3code-wow: install and run the T3 Code bridge for World of Warcraft: Forever or Classic Era.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Bridge, STATE_DIR, VERSION } from '../src/bridge.js';
 import { CONFIG_DIR, mintToken, readToken, tokenClaims, findT3Cli, t3Command } from '../src/auth.js';
-import { findWowInstalls, addonsDir as addonsDirOf, findWowProcess } from '../src/wow.js';
+import { findWowInstalls, addonsDir as addonsDirOf, findWowProcess, flavorOf, hasClient, FLAVORS } from '../src/wow.js';
 import { SlotBank, ADDON, CTL_LONG } from '../src/slots.js';
 import { StripCapture, SCREEN_PERMISSION_HELP } from '../src/capture.js';
 import { decodeImage } from '../src/codec.js';
@@ -78,22 +78,25 @@ function copyDir(src, dst) {
 function resolveWowDir(args, cfg) {
   if (args.wow) {
     const dir = path.resolve(String(args.wow));
-    if (fs.existsSync(path.join(dir, '_forever_'))) return path.join(dir, '_forever_');
+    // A flavor with its client first, so a folder a removed game left behind isn't picked.
+    const flavors = Object.keys(FLAVORS).map((f) => path.join(dir, f));
+    const pick = flavors.find(hasClient) || flavors.find((d) => fs.existsSync(d));
+    if (pick) return pick;
     return dir;
   }
   if (cfg.wowDir && fs.existsSync(cfg.wowDir)) return cfg.wowDir;
-  const { forever, wowOnly, prefixes } = findWowInstalls();
-  if (forever.length > 1) console.log(C.y(`Found several WoW: Forever installs, using the first (pick one with --wow):\n  ${forever.join('\n  ')}`));
-  if (forever.length) return forever[0];
+  const { gameDirs, wowOnly, prefixes } = findWowInstalls();
+  if (gameDirs.length > 1) console.log(C.y(`Found several supported WoW installs, using the first (pick one with --wow, such as --wow "${gameDirs[gameDirs.length - 1]}"):\n  ${gameDirs.join('\n  ')}`));
+  if (gameDirs.length) return gameDirs[0];
   const where = '\nIf it\'s somewhere else, pass --wow "/path/to/World of Warcraft".';
   if (wowOnly.length) {
-    throw new Error(`found World of Warcraft at ${wowOnly[0]}, but not WoW: Forever. Install Forever from Battle.net (it's a separate game version), launch it once, then ${RERUN}.${where}`);
+    throw new Error(`found World of Warcraft at ${wowOnly[0]}, but not WoW: Forever or Classic Era. Install one of them from Battle.net (each is a separate game version), launch it once, then ${RERUN}.${where}`);
   }
   if (prefixes.length) {
-    throw new Error(`found Battle.net (${prefixes[0]}) but no World of Warcraft. Install WoW: Forever from Battle.net, launch it once, then ${RERUN}.${where}`);
+    throw new Error(`found Battle.net (${prefixes[0]}) but no World of Warcraft. Install WoW: Forever or Classic Era from Battle.net, launch it once, then ${RERUN}.${where}`);
   }
-  if (MAC || WIN) throw new Error(`couldn't find World of Warcraft. Install Battle.net from blizzard.com, install WoW: Forever from it and launch it once, then ${RERUN}.${where}`);
-  throw new Error(`couldn't find Battle.net. On Omarchy, install it with omarchy-install-gaming-battlenet; on CachyOS, add Battle.net to Faugus Launcher or Lutris. Then install WoW: Forever from it, launch it once, and ${RERUN}.${where}`);
+  if (MAC || WIN) throw new Error(`couldn't find World of Warcraft. Install Battle.net from blizzard.com, install WoW: Forever or Classic Era from it and launch it once, then ${RERUN}.${where}`);
+  throw new Error(`couldn't find Battle.net. On Omarchy, install it with omarchy-install-gaming-battlenet; on CachyOS, add Battle.net to Faugus Launcher or Lutris. Then install WoW: Forever or Classic Era from it, launch it once, and ${RERUN}.${where}`);
 }
 
 // The bridge runs as a systemd user service on Linux and a launchd agent on macOS.
@@ -233,7 +236,7 @@ async function cmdInstall(args) {
   console.log(`${C.g('✓')} Addon installed to ${dst}`);
 
   const slots = Number(args.slots || cfg.slots || DEFAULT_SLOTS);
-  const bank = new SlotBank(addonsDir, { slots });
+  const bank = new SlotBank(addonsDir, { slots, interface: FLAVORS[flavorOf(wowDir)]?.interface });
   const had = bank.installedSlotCount();
   const bellsMissing = !fs.existsSync(bank.sigFile(CTL_LONG));
   const { made, pruned } = bank.install();
@@ -270,7 +273,8 @@ async function cmdInstall(args) {
   console.log('');
   await firstLaunch({
     restart: freshAddon || had < slots || bellsMissing,
-    running: !!(await findWowProcess()),
+    running: !!(await findWowProcess(flavorOf(wowDir))),
+    game: FLAVORS[flavorOf(wowDir)]?.name || 'World of Warcraft',
     waiting: !args['no-service'] && process.stdin.isTTY && process.stdout.isTTY,
     since: Date.now(),
   });
@@ -286,10 +290,10 @@ function readStatus() {
 
 // After installing: say exactly what to do in the game, then wait (Enter skips) until
 // the addon checks in, so you know it works before you go looking for it.
-async function firstLaunch({ restart, running, waiting, since }) {
+async function firstLaunch({ restart, running, game, waiting, since }) {
   let step;
-  if (restart) step = running ? 'Quit World of Warcraft completely and start it again, then log in to a character.' : 'Start World of Warcraft: Forever and log in to a character.';
-  else step = running ? 'Type /reload in game.' : 'Start World of Warcraft: Forever and log in to a character.';
+  if (restart) step = running ? 'Quit World of Warcraft completely and start it again, then log in to a character.' : `Start ${game} and log in to a character.`;
+  else step = running ? 'Type /reload in game.' : `Start ${game} and log in to a character.`;
   console.log(`${C.b('Next:')} ${step}`);
   if (restart && running) console.log(C.d('  The game only finds new addon files when it starts, so a /reload isn\'t enough this time.'));
 
@@ -410,7 +414,8 @@ function cmdStatus(args) {
 }
 
 async function cmdProbe() {
-  const proc = await findWowProcess();
+  // The client the bridge reads, when both flavors are running.
+  const proc = await findWowProcess(flavorOf(readConfig().wowDir));
   const cap = new StripCapture({});
   console.log(`backend: ${cap.resolveBackend()}; WoW pid: ${proc?.pid ?? 'not running'}`);
   const res = await cap.grab(proc?.pid);
@@ -473,7 +478,7 @@ async function cmdUninstall(args) {
   let wowDir = cfg.wowDir;
   if (!wowDir) {
     try {
-      wowDir = findWowInstalls().forever[0];
+      wowDir = findWowInstalls().gameDirs[0];
     } catch {}
   }
   const addonsDir = cfg.addonsDir || (wowDir && addonsDirOf(wowDir));
@@ -534,7 +539,7 @@ async function cmdUninstall(args) {
   fs.rmSync(DATA_DIR, { recursive: true, force: true });
   done('Removed the t3code-wow command and its files');
 
-  if (await findWowProcess()) console.log(`\nWorld of Warcraft is running: ${C.b('/reload')} or restart it to finish unloading T3 Code.`);
+  if (await findWowProcess(flavorOf(wowDir))) console.log(`\nWorld of Warcraft is running: ${C.b('/reload')} or restart it to finish unloading T3 Code.`);
 }
 
 async function cmdEnv(args) {
@@ -566,21 +571,27 @@ async function cmdEnv(args) {
     const ssh = args.ssh ? String(args.ssh) : host;
     const urls = [];
     for (const u of [].concat(args.url || [])) urls.push(String(u).replace(/\/?$/, '/'));
-    if (!urls.length) urls.push(...(await discoverTailscale(host)));
+    const discover = !urls.length && !/^https?:/.test(host);
+    if (discover) urls.push(...(await discoverTailscale(host)));
     if (!urls.length && /^https?:/.test(host)) urls.push(host);
     if (!urls.length) throw new Error(`couldn't find ${host} on Tailscale; pass --url with its T3 Code address (Settings > Connections on that machine)`);
     let ident;
-    let good = [];
+    const good = [];
+    const errors = [];
     for (const url of urls) {
       try {
         const id = await identify(url);
         if (ident && id.environmentId !== ident.environmentId) continue;
         ident = ident || id;
         good.push(url);
+        // Automatic discovery prefers HTTPS. Don't probe or save the direct
+        // port when that worked. Keep all explicitly supplied addresses.
+        if (discover) break;
       } catch (err) {
-        console.log(C.y(`  ${url}: ${err.message}`));
+        errors.push(`  ${url}: ${err.message}`);
       }
     }
+    if (!ident || !discover) for (const error of errors) console.log(C.y(error));
     if (!ident) throw new Error(`no T3 Code server answered at ${urls.join(', ')}`);
     if (ident.orchestrationProtocolVersion !== 2) throw new Error(`${ident.label} runs an incompatible T3 Code (protocol ${ident.orchestrationProtocolVersion}); update it`);
     const local = JSON.parse(await (await fetch(new URL('/.well-known/t3/environment', JSON.parse(fs.readFileSync(path.join(process.env.T3CODE_HOME || path.join(os.homedir(), '.t3'), 'userdata', 'server-runtime.json'), 'utf8')).origin))).text());
@@ -625,7 +636,7 @@ async function cmdEnv(args) {
 }
 
 function help() {
-  console.log(`${C.b('t3code-wow')} ${VERSION} — T3 Code inside World of Warcraft: Forever
+  console.log(`${C.b('t3code-wow')} ${VERSION} — T3 Code inside World of Warcraft: Forever or Classic Era
 
   t3code-wow install [--wow DIR] [--slots N] [--no-service]
                      Install the addon, its live-update slots and the bridge service
