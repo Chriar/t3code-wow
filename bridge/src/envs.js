@@ -14,14 +14,17 @@ const T3_PORT = 3773;
 
 function run(cmd, args, timeout = 60000, input) {
   return new Promise((resolve, reject) => {
+    let inputError;
     const child = execFile(cmd, args, { timeout, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         err.message = (stderr || err.message).trim().split('\n').pop();
         reject(err);
-      } else resolve(stdout);
+      } else if (inputError) reject(inputError);
+      else resolve(stdout);
     });
     if (input && child.stdin) {
-      child.stdin.on('error', reject);
+      // If SSH exits early, let its own error take precedence over EPIPE.
+      child.stdin.on('error', (err) => { inputError = err; });
       child.stdin.end(input);
     }
   });
