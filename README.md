@@ -121,6 +121,18 @@ This removes the addon and its update folders, its settings in the game, the bri
 
 Messages, questions and plans show headings, emphasis, strikethrough, inline and fenced code, quotes, nested lists, task lists, rules, links and tables. A wide table switches to labeled rows in a narrow window. Click an internal link or footnote to jump within the message. Click an external link, inline code or a code block's **Copy** button to select the text, then press Ctrl+C (Command+C on Mac). Task lists are read-only.
 
+**Cite a reply or plan.** Drag across the words in the conversation, then choose **Cite** beside the selection. Right-click a paragraph or click **…** beside the time to select the whole message. Click the quote above the message box to add a comment and press Enter to save it. **Source** jumps back to the original message, and **Remove** takes the quote out of the draft. When you have several quotes, click the count to cycle through them. A quote can hold up to 8,000 characters. The bridge keeps draft sources in memory, so finish sending before a UI reload or bridge restart.
+
+**Ask in a side chat.** Select a passage and choose **Side chat** to start a separate draft. Nothing goes to the agent until you press **Send**. Switch between **Main chat** and **Side chat** using the tabs above the conversation. Each tab keeps its own draft. If you have more than two side chats, **More…** lists them all. The bottom **Main chat** button also takes you back. On a controller, press B to return after leaving the message box.
+
+**Copy or reuse a message.** Drag across text and press Ctrl+C (Command+C on Mac). To copy the original Markdown of a reply, click **…**, choose **Markdown** and press Ctrl+C when it says **Ready**. For a message you sent, choose **Edit copy** to add the selected text to your draft. This sends a new follow-up when you press **Send**. The original messages and files stay in place. To recall previous prompts, press Up in an empty message box. Down moves forward again. Reattach any screenshots you need.
+
+**Find an older message.** Choose **Earlier messages** at the top of the conversation or **Find** below the message box. Ctrl+F also opens Find while typing a message. Enter searches the current thread, including earlier pages. **Prev** and **Next** move between matching messages. The highlighted excerpt shows where the text appeared. Choose **Latest** to follow new replies again.
+
+On a controller, move to a message with the D-pad and press A. Up and Down select individual lines, Left and Right choose an action, A confirms and B clears the selection.
+
+### Pictures and interactive pages
+
 Image attachments, embedded raster images and pictures in the local thread's project or worktree appear inline. Click a picture to enlarge it and click again to return. On a controller, use the D-pad to reach a picture, A to expand and B to return. For tool results, select **Load from T3 Code** to see the picture. A picture from a public HTTPS site shows **Load from** and the host first. Only selecting it contacts that site. The site will see a request from your computer.
 
 Pages published with T3 Code's `html_render` appear where the agent shared them. Click buttons and chart controls in the conversation. Right-click the page or select **Enlarge** to use the mouse wheel, **Page up**, **Page down** and **Reset**. Click outside the page or press Esc to return. On a controller, press A to enlarge the page, use the D-pad to choose a control and press A to click. LB and RB scroll, X resets and B returns.
