@@ -151,7 +151,7 @@ end
 
 local function Label(row, text, x, y, w, font, ink, align, wrap, noMeasure)
 	local labels = row.labels
-	labels[#labels + 1] = { x = x, y = y, w = w, font = font, ink = ink, text = text, align = align, wrap = wrap }
+	labels[#labels + 1] = { x = x, y = y, w = w, font = font, ink = ink, text = text, align = align, wrap = wrap, decoration = noMeasure }
 	if noMeasure then return 0 end
 	if not wrap and not text:find("\n", 1, true) then return LineHeight(font) end
 	return Height(font, text, w)
@@ -283,7 +283,10 @@ local function TableRows(out, block, x, width)
 			for c, cell in ipairs(cells) do
 				if stacked then
 					local keyWidth = math.floor(width * 0.34)
+					local first = #row.labels + 1
 					local key = Paragraph(row, block.rows[1][c], x + 6, h + 4, keyWidth - 12, block, true)
+					-- Repeated column headings aren't part of the data cell.
+					if i > 1 then for j = first, #row.labels do row.labels[j].decoration = true end end
 					local value = i > 1 and Paragraph(row, cell, x + keyWidth, h + 4, width - keyWidth - 6, block)
 					h = h + math.max(key, value or 0) + 4
 				else
@@ -353,6 +356,7 @@ local function CodeRow(row, block, x, width, smallFont, palette, stamp)
 	Label(row, "Copy", x + width - 56, 6, 47, smallFont, "blue", "RIGHT", nil, true)
 	Hit(row, x + width - 56, 0, 56, 22, block.code)
 	local height = Label(row, code, x + 9, 27, width - 18, font, "text", "LEFT", true)
+	row.labels[#row.labels].code = block.code:gsub("\t", "    ")
 	row.height = 35 + math.max(14, height)
 	Fill(row, x, 0, width, row.height, "panel")
 	Fill(row, x, 21, width, 1, "hairline")
@@ -453,7 +457,7 @@ local function EmitLayout(list, layout)
 	}
 end
 
-function MD.Add(list, blocks, width, pad, owner)
+function MD.Add(list, blocks, width, pad, owner, message)
 	local palette = MD.Palette()
 	local stamp = MD.StyleStamp()
 	if blockWidth ~= width or blockPad ~= pad or blockStyle ~= stamp then
@@ -536,6 +540,9 @@ function MD.Add(list, blocks, width, pad, owner)
 			else
 				for i = 1, #cached do EmitLayout(list, cached[i]) end
 			end
+			if message and not block.omitted then
+				for i = start, #list do list[i].source, list[i].block = message, index end
+			end
 		end
 	end
 	-- Only navigate within the message that owns the link. The destination
@@ -601,6 +608,7 @@ local function CopyButton(frame)
 		if self.action and self.action.link and not self.action.jump then return self.action.text end
 	end)
 	button:SetScript("OnClick", function(self)
+		if self._t3Dragged then self._t3Dragged = nil return end
 		if not self.action then return end
 		if self.action.jump then
 			ns.Transcript.scrollBox:ScrollToElementDataIndex(self.action.jump, ScrollBoxConstants.AlignCenter, nil, true)
@@ -608,10 +616,12 @@ local function CopyButton(frame)
 			MD.Copy(self.action.text, self.action.title)
 		end
 	end)
+	ns.Selection.BindHit(button, frame)
 	return button
 end
 
 function MD.Init(frame, row)
+	ns.Selection.Bind(frame, row)
 	local stamp = MD.StyleStamp()
 	local layoutId = row.layout or row
 	if frame._t3Layout == layoutId and frame._t3JumpSig == row._jumpSig and frame._t3Style == stamp then

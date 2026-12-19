@@ -161,11 +161,17 @@ local function RefreshAge(button, t)
 	if button.Age:GetText() ~= age then button.Age:SetText(age) end
 end
 
+-- Idle side chats do not have sidebar rows. Keep their main conversation
+-- selected while switching tabs.
+function L:SelectedId()
+	return ns.Family:ChatParent() or ns.viewId
+end
+
 local function InitRow(button, ed)
 	if not button.created then CreateRow(button) end
 	local t = ed.thread
 	button.thread = t
-	local selected = t.id == ns.viewId and ns.Main.mode ~= "new"
+	local selected = t.id == L:SelectedId() and ns.Main.mode ~= "new"
 	button.Selected:SetShown(selected)
 	if button.AccentBar then button.AccentBar:SetShown(selected) end
 	local theme = ns.Theme.Get()
@@ -290,7 +296,7 @@ function L:Refresh(force)
 	if s.project ~= "all" and not s.project:find("^m:") and not ns.Store.projectsById[s.project] and ns.Store.applied > 0 then s.project = "all" end
 	local key = table.concat({
 		ns.Store.listKey or "", s.project, tostring(s.collapsed.working), tostring(s.collapsed.open),
-		tostring(s.collapsed.snoozed), tostring(s.collapsed.settled), tostring(ns.viewId), ns.Main.mode, self.query or "", tostring(s.subagentRows),
+		tostring(s.collapsed.snoozed), tostring(s.collapsed.settled), tostring(self:SelectedId()), ns.Main.mode, self.query or "", tostring(s.subagentRows),
 	}, ":")
 	if key == self.key and not force then
 		-- Timers tick every second. Only remeasure titles and subtitles

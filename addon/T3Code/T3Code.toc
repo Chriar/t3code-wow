@@ -28,6 +28,9 @@ UI\ThreadList.lua
 UI\Markdown.lua
 UI\Preview.lua
 UI\Html.lua
+UI\Selection.lua
+UI\Actions.lua
+UI\History.lua
 UI\Transcript.lua
 UI\Family.lua
 UI\Usage.lua

@@ -80,18 +80,23 @@ end
 
 -- A reply's speaker turns red while that reply is read aloud, and a click on it then
 -- stops the reading.
+local function SpeakId(m)
+	return m.actions and ("msg:" .. m.k) or m.n
+end
+
 local function ShowSpeak(button, m)
-	button.reading = ns.Reading(ns.ReadingKey(ns.viewId, m.n))
+	button.reading = ns.Reading(ns.ReadingKey(ns.viewId, SpeakId(m)))
 	UI.TintActive(button.Icon, button.reading)
 end
 
 local function OnSpeakClick(self)
 	local m = self._t3Msg
 	if not m then return end
-	if ns.Reading(ns.ReadingKey(ns.viewId, m.n)) then ns.Hush() else ns.Speak(m.t, ns.viewId, m.n) end
+	if ns.Reading(ns.ReadingKey(ns.viewId, SpeakId(m))) then ns.Hush() else ns.Speak(m.t, ns.viewId, SpeakId(m)) end
 end
 
 local function InitMessage(frame, ed)
+	ns.Selection.Bind(frame, ed)
 	if not frame.Body then
 		frame.Label = frame:CreateFontString(nil, "ARTWORK", UI.Font("GameFontNormalSmall"))
 		frame.Label:SetPoint("TOPLEFT", PAD_X, -6)
@@ -109,6 +114,9 @@ local function InitMessage(frame, ed)
 		UI.Tooltip(frame.Speak, function(self) return self.reading and "Stop reading aloud" or "Read aloud" end)
 		frame.Time = frame:CreateFontString(nil, "ARTWORK", UI.Font("GameFontDisableSmall"))
 		frame.Time:SetPoint("RIGHT", frame.Speak, "LEFT", -6, 0)
+		frame.Actions = ns.Actions.Link(frame, "…", 24, function(self) ns.Actions:Open(self.message, self) end)
+		frame.Actions:SetPoint("RIGHT", frame.Time, "LEFT", -8, 0)
+		UI.Tooltip(frame.Actions, "Select whole message", "Drag across text to select a passage, or use this button to select everything.")
 	end
 	local m = ed.msg
 	local label
@@ -118,6 +126,8 @@ local function InitMessage(frame, ed)
 		label = ns.Color("agent", "HTML")
 	elseif m.r == "t" then
 		label = ns.Color("grey", "Tool output")
+	elseif m.r == "p" then
+		label = ns.Color("gold", "Proposed plan")
 	else
 		label = ns.Color("agent", "Agent") .. (m.live and ns.Color("grey", "  writing…") or "")
 	end
@@ -174,6 +184,11 @@ local function InitMessage(frame, ed)
 		frame._t3SpeakShown = showSpeak
 	end
 	frame.Speak._t3Msg = m
+	frame.Actions.message = m
+	if frame.Actions.active ~= (not not m.actions) then
+		frame.Actions.active = not not m.actions
+		frame.Actions:SetShown(m.actions and true or false)
+	end
 	ShowSpeak(frame.Speak, m)
 end
 
@@ -404,7 +419,7 @@ local function MessageElement(msg, echo, width, bodyFont)
 	if msg.b then return { kind = "msg", msg = msg, height = 22 } end
 	local fixKey = math.floor(width) .. ":" .. msg.t
 	local height = math.max(34 + Measure(msg.t, width, bodyFont, BODY_SPACING), T.heightFix[fixKey] or 0)
-	return { kind = "msg", msg = msg, echo = echo, height = height, fixKey = fixKey }
+	return { kind = "msg", msg = msg, source = msg.actions and msg, echo = echo, height = height, fixKey = fixKey }
 end
 
 local function Note(text, icon, opts, width, noteFont)
@@ -507,17 +522,49 @@ function T:Elements()
 		table.insert(list, Note(ns.Color("grey", "Loading…"), "common-icon-undo", { spin = true }, width, noteFont))
 		return list
 	end
-	if v.more then
+	if v.more and v.browse then
+		local key = v.msgs and v.msgs[1] and v.msgs[1].k or ""
+		table.insert(list, Option("Earlier messages", function() ns.History:Request("older", key) end, nil, { navigation = true }))
+	elseif v.more then
 		table.insert(list, Note(ns.Color("grey", "Earlier messages are in T3 Code."), "common-icon-undo", nil, width, noteFont))
 	end
-	local echo = self.echo[id]
+	local echo = not v.history and self.echo[id]
+	if not v.history and not echo and not v.pending and not v.err and (not v.msgs or #v.msgs == 0)
+		and ns.Family:ChatParent() and t and t.s == "open" then
+		table.insert(list, Note(ns.Color("agent", "Side chat") .. "\n\nAsk a question below. Switch to Main chat above to return to the conversation.",
+			"common-icon-forwardarrow", nil, width, noteFont))
+		return list
+	end
 	for _, m in ipairs(v.msgs or {}) do
 		table.insert(list, MessageElement(m, nil, width, bodyFont))
-		if m.b then ns.Markdown.Add(list, m.b, width, PAD_X, m.n) end
+		if v.history and v.history.focus and v.history.focus == m.k then
+			table.insert(list, Note(ns.Color("agent", v.history.quote and "Quoted message   " or "Match   ") .. (v.history.match or ""),
+				"common-icon-forwardarrow", nil, width, noteFont))
+		end
+		for _, q in ipairs(m.quotes or {}) do
+			local label = "“" .. q.text .. "”"
+			if q.comment then label = q.comment .. "  ·  " .. label end
+			if q.key then
+				table.insert(list, Option(label, function() ns.History:Jump(q) end,
+					"Go to the quoted passage", { navigation = true, key = q.key }))
+			else
+				table.insert(list, Note(label, "common-icon-undo", nil, width, noteFont))
+			end
+		end
+		if m.b then ns.Markdown.Add(list, m.b, width, PAD_X, m.k or m.n, m.actions and m) end
 		if echo and m.r == "u" and EchoArrived(echo, m) then
 			self.echo[id] = nil
 			echo = nil
 		end
+	end
+	if v.history then
+		if v.history.newer then
+			local key = v.msgs[#v.msgs].k
+			table.insert(list, Option("Newer messages", function() ns.History:Request("newer", key) end, nil, { navigation = true }))
+		end
+		local label = v.history.waiting and "Latest messages · needs your answer" or "Back to latest messages"
+		table.insert(list, Option(label, function() ns.History:Latest() end, nil, { navigation = true }))
+		return list
 	end
 	if echo and time() - echo.at < 120 then
 		table.insert(list, MessageElement({ r = "u", t = echo.text:gsub("|", "||"), at = echo.at }, true, width, bodyFont))
@@ -581,9 +628,15 @@ function T:Elements()
 			end
 		end
 	elseif t and t.s == "plan" then
-		local intro = ns.Color("orange", "The agent has a plan ready.")
-		table.insert(list, Note(intro .. (v.plan and not v.planBlocks and ("\n\n" .. v.plan) or ""), "common-icon-forwardarrow", nil, width, noteFont))
-		if v.planBlocks then ns.Markdown.Add(list, v.planBlocks, width, PAD_X, "plan") end
+		if v.planKey then
+			local plan = { r = "p", k = v.planKey, rev = v.planRev, t = v.plan, b = v.planBlocks, actions = true }
+			table.insert(list, MessageElement(plan, nil, width, bodyFont))
+			if v.planBlocks then ns.Markdown.Add(list, v.planBlocks, width, PAD_X, "plan", plan) end
+		else
+			local intro = ns.Color("orange", "The agent has a plan ready.")
+			table.insert(list, Note(intro .. (v.plan and not v.planBlocks and ("\n\n" .. v.plan) or ""), "common-icon-forwardarrow", nil, width, noteFont))
+			if v.planBlocks then ns.Markdown.Add(list, v.planBlocks, width, PAD_X, "plan") end
+		end
 		table.insert(list, Option("Read the plan aloud", function() ns.Speak(v.plan or "", id, "plan") end))
 		table.insert(list, Option("Implement the plan", function() ns.Main:Send("Implement the plan.") end, nil, { primary = true }))
 		table.insert(list, Option("Explain the plan more simply", function() ns.Main:Send("Explain the plan more simply.") end))
@@ -641,7 +694,8 @@ local function PatchInPlace(self, list)
 		local o, n = oldItems[i], list[i]
 		if o.kind ~= n.kind or o.height ~= n.height then return false end
 		if o.kind == "image" and (o.key ~= n.key or (not not o.active) ~= (not not n.active)) then return false end
-		if o.kind == "option" and o.label ~= n.label then return false end
+		if o.kind == "option" and (o.label ~= n.label or o.key ~= n.key or o.navigation ~= n.navigation) then return false end
+		if o.kind == "msg" and o.msg.k ~= n.msg.k then return false end
 	end
 
 	local dirty, optionClickOnly
@@ -652,8 +706,10 @@ local function PatchInPlace(self, list)
 	for i = 1, #list do
 		local o, n = oldItems[i], list[i]
 		local kind = o.kind
+		local selectableChanged = (not not o.source) ~= (not not n.source)
+		o.source, o.block = n.source, n.block
 		if kind == "md" then
-			if o.layout ~= n.layout or o._jumpSig ~= n._jumpSig then
+			if selectableChanged or o.layout ~= n.layout or o._jumpSig ~= n._jumpSig then
 				o.layout, o.labels, o.fills, o.hits, o.check, o._jumpSig = n.layout, n.labels, n.fills, n.hits, n.check, n._jumpSig
 				mark(o)
 			end
@@ -664,7 +720,7 @@ local function PatchInPlace(self, list)
 		elseif kind == "msg" then
 			local om, nm = o.msg, n.msg
 			local changed = o.echo ~= n.echo or om.r ~= nm.r or om.t ~= nm.t or om.at ~= nm.at
-				or om.live ~= nm.live or (not not om.b) ~= (not not nm.b) or om.n ~= nm.n
+				or om.live ~= nm.live or (not not om.b) ~= (not not nm.b) or om.n ~= nm.n or om.actions ~= nm.actions or om.rev ~= nm.rev
 			o.msg, o.echo, o.fixKey = nm, n.echo, n.fixKey
 			if changed then mark(o) end
 		elseif kind == "note" then
@@ -711,6 +767,7 @@ function T:Refresh(force)
 	local context
 	if ns.viewId then
 		context = t and ((t.s or "") .. "|" .. (t.run and "1" or "0")) or "gone"
+		if ns.Family:ChatParent() then context = context .. "|side" end
 	else
 		context = (ns.Store.listKey or "") .. "|" .. tostring((ns.Store.data.bridge or {}).host or "")
 			.. "|" .. tostring(ns.Gamepad and ns.Gamepad:IsActive()) .. "|" .. tostring(ns.db.settings.subagentRows)
@@ -758,6 +815,8 @@ function T:Refresh(force)
 	if not viewChanged and not force and not self.followBottom and self.dp
 		and context == self.lastContext and bodyWidth == self.lastBodyWidth and styleStamp == self.lastStyleStamp
 		and PatchInPlace(self, list) then
+		ns.Selection.Rebind()
+		ns.History:Position(ns.Store:View(), self.items, self.scrollBox)
 		return
 	end
 	local atBottom = viewChanged or self.followBottom or not self.scrollBox:HasScrollableExtent() or self.scrollBox:GetScrollPercentage() > 0.97
@@ -770,5 +829,6 @@ function T:Refresh(force)
 	self.dp = dp
 	self.scrollBox:SetDataProvider(dp, atBottom and ScrollBoxConstants.DiscardScrollPosition or ScrollBoxConstants.RetainScrollPosition)
 	if atBottom then self.scrollBox:ScrollToEnd(ScrollBoxConstants.NoScrollInterpolation) end
+	ns.History:Position(ns.Store:View(), list, self.scrollBox)
 	ns:Fire("TranscriptRebuilt")
 end

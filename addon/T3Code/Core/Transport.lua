@@ -49,7 +49,7 @@ T.slotCursor = 1
 T.slotCount = 0
 T.loads = 0
 T.signals = "untested"
-T.lastResultId = 0
+T.seenResults = {}
 T.retries = 0
 
 local function SlotName(i)
@@ -265,12 +265,16 @@ function T:Apply(data, bootstrap)
 		self:Acknowledge(data.ack.seq)
 	end
 	if type(data.results) == "table" then
+		-- History and side chats may finish after a later command. Remember
+		-- individual results while they can still appear in the bridge's list.
+		local seen = {}
 		for _, r in ipairs(data.results) do
-			if type(r.id) == "number" and r.id > self.lastResultId then
-				self.lastResultId = r.id
-				if r.id <= (db.cmdId or 0) then ns:Fire("CommandResult", r) end
+			if type(r.id) == "number" and r.id <= (db.cmdId or 0) then
+				if not self.seenResults[r.id] and not seen[r.id] then ns:Fire("CommandResult", r) end
+				seen[r.id] = true
 			end
 		end
+		self.seenResults = seen
 	end
 	if fresh or bootstrap then
 		if fresh then db.gen = data.gen end

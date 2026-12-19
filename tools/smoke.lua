@@ -823,6 +823,158 @@ do
 	ns.Transcript:Refresh(true)
 	ns.Gamepad:SelectDefault()
 end
+-- Inline selection uses the text already on screen. The bridge sees a
+-- compact range only after the player chooses Cite or Side chat.
+do
+	local A, H = ns.Actions, ns.History
+	local box, queue = ns.Transcript.scrollBox, ns.Transport.queue
+	local id, old = ns.viewId, ns.Store.data.view
+	local draft = ns.Main.composer:GetInputText()
+	local saved = ns.db.drafts[id]
+	local assistant = { k = "a1", n = 30, r = "a", rev = "rev1", t = "First paragraph\ncafé || 例\nLast paragraph", actions = true }
+	local prompt = { k = "u1", n = 29, r = "u", t = "Try the ridge", actions = true }
+	local v = { id = id, browse = true, more = true, msgs = { prompt, assistant } }
+	ns.Store.data.view = v
+	ns.Main.composer:SetText("My draft")
+	ns.Main:Refresh()
+	ns.Transcript:Refresh(true)
+	local function reader(cmd, text, user)
+		ns.Store.data.reader = { thread = id, cmd = cmd.id, key = user and "u1" or "a1", role = user and "u" or "a",
+			token = not user and "frozen-text" or nil, prompt = user, text = text }
+		ns:Fire("DataChanged")
+		ns.Store.data.reader = nil
+	end
+	local function button(n) return box._rows[n].frame.Actions end
+	ns.Gamepad:Highlight(button(3))
+	local idle = #queue
+	down(f, "PAD1")
+	check(A:IsOpen() and #queue == idle and A.toolbar.Clip:GetText() == assistant.t, "selecting the full message is immediate and uses no slot")
+	local copy = A.toolbar.Clip
+	local point = copy._points[1]
+	check(copy._highlightColor[4] == 0 and point[1] == "TOPRIGHT" and point[2] == UIParent and point[3] == "TOPLEFT" and point[4] < 0
+		and copy:HasFocus() and copy._highlight[2] == #assistant.t, "the multiline clipboard selection stays focused but paints no highlight over the toolbar or game")
+	down(f, "PADDDOWN")
+	down(f, "PADDDOWN")
+	down(f, "PAD1")
+	local pin = table.remove(queue)
+	check(pin.verb == "cite" and pin.args[2] == assistant.k and pin.args[3] == assistant.rev and pin.args[6] == #assistant.t, "the bridge pins the selected revision in the background")
+	ns:Fire("CommandResult", { id = pin.id, ok = true })
+	local q = A:Draft()[1]
+	check(q.text == "café || 例" and q.from == #"First paragraph\n" and q.to == #"First paragraph\ncafé || 例", "a controller-selected line keeps UTF-8 byte offsets and literal pipes")
+	check(not A:IsOpen() and A.bar:IsShown() and ns.Main.composer:GetInputText() == "My draft", "citing preserves the text being composed")
+	A.bar.Quote:Click()
+	A.bar.Edit:SetText("Explain this")
+	A.bar.Edit._scripts.OnEnterPressed()
+	check(q.comment == "Explain this", "the quote's comment can be edited")
+	A.bar.Source:Click()
+	local jump = table.remove(queue)
+	check(jump.verb == "history" and jump.args[2] == "jump" and jump.args[3] == "a1" and jump.args[4] == q.token
+		and jump.args[5] == q.from and jump.args[6] == q.to, "source navigation passes the original message key and precise range")
+	ns:Fire("CommandResult", { id = jump.id, ok = true })
+	ns.Main:Send()
+	local send = table.remove(queue)
+	check(send.verb == "reply" and send.args[2] == "My draft" and send.args[4] == q.token and send.args[5] == q.from
+		and send.args[6] == q.to and send.args[7] == q.comment and not A:Draft(), "sending carries only the reference, range and comment")
+	ns:Fire("CommandResult", { id = send.id, ok = false })
+	check(A:Draft()[1] == q and ns.Main.composer:GetInputText() == "My draft", "a rejected citation restores the draft and quote")
+	A.bar.Remove:Click()
+	check(not A:Draft() and not A.bar:IsShown(), "removing the last quote returns the composer to its original size")
+	button(2):Click()
+	local before = #queue
+	A.toolbar.Edit:Click()
+	check(#queue == before and ns.Main.composer:GetInputText() == "My draft\n\nTry the ridge", "edit copy adds text without sending or discarding an existing draft")
+	ns.Main.composer:SetText("")
+	local eb = ns.Main.composer:GetEditBox()
+	eb._scripts.OnKeyDown(eb, "UP")
+	local up = table.remove(queue)
+	check(up.verb == "recall" and up.args[2] == "older", "Up in an empty composer asks for a prompt")
+	reader(up, "Find a path", true)
+	check(ns.Main.composer:GetInputText() == "Find a path", "recall fills the empty draft")
+	eb._scripts.OnKeyDown(eb, "DOWN")
+	local newer = table.remove(queue)
+	ns.Main.composer:SetText("Keep typing")
+	reader(newer, "Late response", true)
+	check(ns.Main.composer:GetInputText() == "Keep typing", "late recall never overwrites a new draft")
+	Stub.control = true
+	eb._scripts.OnKeyDown(eb, "F")
+	Stub.control = nil
+	check(H.bar:IsShown() and H.bar.Search:HasFocus(), "Ctrl+F opens conversation search")
+	H.bar.Search:SetText("ridge")
+	H.bar.Search._scripts.OnEnterPressed(H.bar.Search)
+	local find = table.remove(queue)
+	check(find.verb == "history" and find.args[2] == "find" and find.args[3] == "ridge", "typing a query costs just one command on Enter")
+	ns:Fire("CommandResult", { id = find.id, ok = true })
+	v.history = { cmd = find.id, focus = "u1", match = "Try the ridge", newer = true }
+	ns.Transcript:Refresh(true)
+	check(box._scrolledTo == 2 and box._rows[3].ed.text:find("ridge") and H.bar.Next:IsEnabled(), "a match scrolls to its source and offers another match")
+	box._scrolledTo = nil
+	ns.Transcript:Refresh(true)
+	check(not box._scrolledTo or box._scrolledTo == "end", "a refresh does not scroll to the same search hit twice")
+	box._rows[1].frame:Click()
+	local previous = table.remove(queue)
+	check(previous.args[2] == "older" and previous.args[3] == "u1", "paging uses the first message key")
+	ns:Fire("CommandResult", { id = previous.id, ok = true })
+	H.bar.Latest:Click()
+	local latest = table.remove(queue)
+	check(latest.args[2] == "latest" and not H.bar:IsShown(), "Latest leaves search")
+	ns:Fire("CommandResult", { id = latest.id, ok = true })
+	v.history = nil
+	assistant.t, assistant.rev = "Choose the river", "rev2"
+	ns.Transcript:Refresh(true)
+	local cursor = GetCursorPosition
+	local x, y = 11 * 7, 294
+	_G.GetCursorPosition = function() return x, y end
+	local body = box._rows[3].frame
+	body._scripts.OnMouseDown(body, "LeftButton")
+	x = 16 * 7
+	body._scripts.OnMouseUp(body, "LeftButton")
+	check(A:IsOpen() and A.toolbar.Clip:GetText() == "river" and body._selectionCount == 1, "dragging on the real body highlights just the selected word")
+	A.toolbar.Side:Click()
+	local side = table.remove(queue)
+	check(side.verb == "side" and side.args[2] == "a1" and side.args[4] == 11 and side.args[5] == 16, "a side chat starts from a selected source without a prompt")
+	check(f.Pages.threads.Right.Hint:GetText():find("Opening side chat", 1, true), "there is immediate feedback while the side chat opens")
+	ns:Fire("CommandResult", { id = side.id, ok = true, open = "new-side" })
+	check(ns.viewId == "new-side" and A:Draft()[1].text == "river" and ns.db.drafts[id] == "Keep typing", "the side chat gets the selection and leaves the parent draft alone")
+	check(ns.Family.tabs:IsShown() and ns.Family.tabs.Main.target == id and ns.Family:ChatParent() == id, "the main tab is available before the new side chat's snapshot arrives")
+	A:Remove()
+	ns.Main:SelectThread(id)
+	check(ns.Main.composer:GetInputText() == "Keep typing", "returning to the parent restores its draft")
+	assistant.b = {
+		{ runs = { { "Take the " }, { "ridge", "b" }, { " past" } } },
+		{ runs = { { "Moonleaf Hollow" } } },
+	}
+	assistant.rev = "rev3"
+	ns.Transcript:Refresh(true)
+	local first, second = box._rows[4].frame, box._rows[5].frame
+	first.Labels[1]._left, first.Labels[2]._left, first.Labels[3]._left, second.Labels[1]._top = 0, 63, 105, 270
+	x, y = 56, 262
+	idle = #queue
+	second._scripts.OnMouseDown(second, "LeftButton")
+	x, y = 63, 294
+	second._scripts.OnMouseUp(second, "LeftButton")
+	check(A.toolbar.Clip:GetText() == "ridge past\nMoonleaf" and first._selectionCount == 2 and second._selectionCount == 1,
+		"a reverse drag joins styles and paragraphs, preserving word boundaries")
+	check(#queue == idle and A.toolbar.Clip:HasFocus(), "the native copy shortcut is ready before contacting the bridge")
+	assistant.rev = "rev4"
+	assistant.b[3] = { runs = { { "Still writing" } } }
+	ns.Transcript:Refresh(true)
+	check(A:IsOpen() and A.toolbar.Clip:GetText() == "ridge past\nMoonleaf", "streaming more text preserves the selected passage")
+	assistant.b[1].runs[2][1], assistant.rev = "bridge", "rev5"
+	ns.Transcript:Refresh(true)
+	check(not A:IsOpen() and first._selectionCount == 0, "a recycled message cannot inherit a selection")
+	_G.GetCursorPosition = cursor
+	button(3):Click()
+	A.toolbar.Format:Click()
+	local late = table.remove(queue)
+	down(f, "PAD2")
+	reader(late, "Not wanted now")
+	check(not A:IsOpen() and f:IsShown(), "B cancels a pending inspection without reopening on delivery")
+	ns.Store.data.view, ns.db.drafts[id] = old, saved
+	ns.Main.composer:SetText(draft)
+	ns.Main:Refresh()
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
 -- HTML is a sequence of pictures of the same page. A click on a scaled
 -- picture must reach the right original pixel, at most once per update.
 do
@@ -1276,7 +1428,6 @@ do
 
 	for _, case in ipairs({
 		{ up = { id = FAMILY_PARENT, t = "Base", s = "open", k = "fork" }, text = "Forked from: Base" },
-		{ up = { id = FAMILY_PARENT, t = "Base", s = "open", k = "side" }, text = "Side chat of: Base" },
 		{ up = { id = "e1~sender", t = "Base", s = "open", k = "sent", env = "laptop" }, text = "Sent from laptop: Base" },
 		{ up = { t = "Base", k = "sent" }, text = "Sent from another computer: Base", off = true },
 	}) do
@@ -1294,6 +1445,55 @@ do
 	check(label({ "side" }, { "working" }) == "Side chats (1) · 1 working", "Kids names side chats, with how many are working")
 	check(label({ "sent", "sent" }, { "input", "plan" }) == "Sent to other computers (2) · 2 need you", "Kids names threads sent away, with how many need you")
 	check(label({ "sub", "fork", "sent" }, { "waiting", "working", "open" }) == "Started here (3) · 2 working", "mixed children are threads started here")
+end
+
+-- A side chat stays accessible while the parent is selected, even if the
+-- thread also has agents working under it. Each tab keeps its own draft.
+do
+	local tabs = ns.Family.tabs
+	local parent = ParentFamily()
+	local side = ChildFamily(6, { id = FAMILY_PARENT, t = "Base", s = "open", k = "side" })
+	side.me.s = "open"
+	parent.kids = { familyKids[1], { id = side.id, t = "A question", s = "open", k = "side" } }
+	ns.Main:SelectThread(FAMILY_PARENT)
+	ShowFamily(parent)
+	check(tabs:IsShown() and tabs.Main.active and not tabs.First.active and tabs.First.target == side.id,
+		"a side chat has its own tab on the main conversation")
+	check(#bar.Kids.options == 1 and bar.Kids.options[1].value == familyKids[1].id, "only agents remain in the subagent list")
+	ns.Main.composer:SetText("parent words")
+	tabs.First:Click()
+	check(ns.viewId == side.id and tabs.First.active and tabs.Main:IsVisible(), "the main tab remains visible during the switch")
+	ShowFamily(side)
+	check(not bar:IsShown() and tabs.First.Line:IsShown() and not tabs.Main.Line:IsShown()
+		and ns.ThreadList:SelectedId() == FAMILY_PARENT, "a side chat keeps the parent highlighted and shows the active tab instead of a subthread link")
+	check(#ns.Transcript.items == 1 and ns.Transcript.items[1].text:find("Main chat", 1, true),
+		"an empty side chat explains how to return instead of offering unrelated quick replies")
+	ns.Main.composer:SetText("side words")
+	f.Bar.Back:Click()
+	check(ns.viewId == FAMILY_PARENT and ns.Main.composer:GetInputText() == "parent words", "Back from a side chat restores the main draft")
+	ShowFamily(parent)
+	ns.Gamepad:Highlight(tabs.Main)
+	down(f, "PADDRIGHT")
+	check(ns.Gamepad.selected == tabs.First, "D-pad right moves from the main chat to its side chat")
+	down(f, "PAD1")
+	ShowFamily(side)
+	check(ns.viewId == side.id and ns.Main.composer:GetInputText() == "side words", "reopening the side tab restores its own draft")
+	ns.Main.composer:ClearFocus()
+	down(f, "PAD2")
+	check(ns.viewId == FAMILY_PARENT and f:IsShown(), "controller Back returns to the main chat without closing the window")
+	table.insert(parent.kids, { id = KidId(8), s = "working", t = "Second", k = "side" })
+	table.insert(parent.kids, { id = KidId(9), s = "open", t = "Third", k = "side" })
+	ShowFamily(parent)
+	check(tabs.More:IsVisible() and #tabs.More.options == 3, "additional side chats remain accessible in the tab row")
+	tabs.More:Click()
+	ns.UI.ListOpen().Box._rows[3].frame:Click()
+	ShowFamily(ChildFamily(9, side.up))
+	check(tabs.Second.active and tabs.Second.target == KidId(9), "choosing a later side chat keeps its tab visible")
+	tabs.Main:Click()
+	ShowFamily(ParentFamily())
+	check(not tabs:IsShown() and ns.Transcript.top == bar, "when the last side chat is gone the conversation gives the space back")
+	ns.Main.composer:SetText("")
+	ns.db.drafts[side.id] = nil
 end
 
 -- Controller: the bar is a row of its own in the conversation column.
@@ -1406,6 +1606,9 @@ ns.Transport.signals = "ok"
 -- files. Only a fresh snapshot moves the bell position (to the bridge's nextSig).
 local function BellPath(k) return string.format("Interface\\AddOns\\T3Code\\Signals\\%05d.wav", 3991 + (k - 1) % 8) end
 local freshFile = os.tmpname()
+-- Stock Lua 5.1 on Windows can return a name in the drive root, where
+-- the player may have no write access.
+if freshFile:match("^\\[^\\]+$") and os.getenv("TEMP") then freshFile = os.getenv("TEMP") .. freshFile end
 do
 	local fh = assert(io.open(freshFile, "w"))
 	fh:write(string.format("dofile(%q) T3Code_Inbox.gen = 9e15 T3Code_Inbox.nextSig = 503\n", snapshot))
