@@ -208,6 +208,11 @@ export class Fleet extends EventEmitter {
     return env.client.sendMessage(id, text, mode, attachments);
   }
 
+  async forkSideChat(key) {
+    const { env, id } = this.split(key);
+    return this.key(env, await env.client.forkSideChat(id));
+  }
+
   uploadImage(key, data, name, mime) {
     const { env } = this.split(key);
     return env.client.uploadImage(data, name, mime);

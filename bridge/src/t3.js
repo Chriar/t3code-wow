@@ -456,6 +456,16 @@ export class T3Client extends EventEmitter {
     return this.request('orchestration.dispatchCommand', { commandId: randomUUID(), ...command });
   }
 
+  // Opening a side chat prepares a draft. Only Send starts a run.
+  async forkSideChat(sourceThreadId) {
+    const targetThreadId = randomUUID();
+    await this.dispatch({
+      type: 'thread.fork', createdBy: 'user', creationSource: 'web',
+      sourceThreadId, targetThreadId, sourcePoint: { type: 'latest_stable' }, sideChat: true,
+    });
+    return targetThreadId;
+  }
+
   sendMessage(threadId, text, mode = 'auto', attachments = []) {
     const t = this.threads.get(threadId);
     // A run that waits (on a subagent, another thread) is still a run: queue behind it.

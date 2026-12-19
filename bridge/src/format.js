@@ -48,14 +48,80 @@ function cut(text, limit) {
 
 // A data URI can be much longer than the message. Account for its position
 // in the text, not its bytes. Never put the bytes into a Lua string.
-function source(md, maxChars) {
-  const data = new Map();
-  const input = String(md ?? '').replace(/data:image\/[\w.+-]+;base64,[a-z0-9+/]+=*/gi, (uri) => {
+function withoutImageData(md, data) {
+  return String(md ?? '').replace(/data:image\/[\w.+-]+;base64,[a-z0-9+/]+=*/gi, (uri) => {
+    if (!data) return '[image]';
     const key = 'data:image/' + data.size;
     if (data.size < 16 && uri.length <= 16 * 1024 * 1024) data.set(key, uri);
     return key;
   });
+}
+
+function source(md, maxChars) {
+  const data = new Map();
+  const input = withoutImageData(md, data);
   return { blocks: parseMarkdown(cut(input, maxChars)), truncated: input.length > maxChars, data };
+}
+
+// A selection is made in visible text, before glyph substitutions and WoW
+// escapes. List bullets, code headers and link targets aren't selectable.
+export function selectionText(md, raw = false) {
+  const input = withoutImageData(md).replace(/\0/g, '�').replace(/\r\n?/g, '\n')
+    .replace(/!?\[([^\]\n]*)\]\((?:t3-context:|attachment:|t3-citation:)[^)\n]*\)/gi, '$1');
+  if (raw) return input;
+  const read = (runs) => runs.map((r) => r.text).join('');
+  return parseMarkdown(input).flatMap((b) => {
+    if (b.code !== undefined) return [b.code];
+    if (b.rows) return b.rows.flat().map(read);
+    if (b.runs) return [read(b.runs)];
+    return [];
+  }).join('\n');
+}
+
+// The addon selects bytes in the strings it paints. Recover the original
+// characters here, including a glyph displayed as several ASCII characters
+// and a tab expanded for code. Do this work only when a quote is attached.
+export function inlineSelection(md, limit, from, to, length) {
+  const blocks = source(md, limit).blocks;
+  let text = '', bytes = 0, start, end;
+  const render = (s, code) => {
+    if (!code) return escapeWow(s);
+    const literal = s.replace(/\|/g, '||');
+    return code === 'block' ? literal.replace(/\t/g, '    ') : literal;
+  };
+  function append(raw, code = false) {
+    const s = code ? raw : raw.normalize('NFC');
+    const shown = render(s, code);
+    const next = bytes + Buffer.byteLength(shown);
+    if ((from >= bytes && from < next) || (to > bytes && to <= next)) {
+      let pos = bytes, offset = text.length;
+      for (const ch of s) {
+        const after = pos + Buffer.byteLength(render(ch, code));
+        if (pos === from) start = offset;
+        if (after === to) end = offset + ch.length;
+        pos = after;
+        offset += ch.length;
+      }
+    }
+    text += s;
+    bytes = next;
+  }
+  let first = true;
+  function line(runs, code) {
+    if (!first) append('\n');
+    first = false;
+    if (code !== undefined) append(code, 'block');
+    else for (const run of runs) append(run.text, run.style?.includes('c'));
+  }
+  for (const block of blocks) {
+    if (block.code !== undefined || block.runs) line(block.runs, block.code);
+    if (block.rows) for (const cells of block.rows) for (const cell of cells) line(cell);
+  }
+  if (bytes !== length || start === undefined || end === undefined || !text.slice(start, end).trim()) {
+    throw new Error('The text changed. Select the passage again.');
+  }
+  if (end - start > 8000) throw new Error('Select up to 8,000 characters to cite.');
+  return { text, start, end };
 }
 
 export function imageAttachments(message) {
@@ -94,7 +160,7 @@ function fallbackBlock(block) {
 function pack(runs) {
   return runs.map(({ text, style, url }) => {
     const label = style.includes('c') ? text.replace(/\|/g, '||') : escapeWow(text);
-    if (url && url.length <= 2048 && !/^(?:javascript|data|vbscript|t3-context):/i.test(url)) {
+    if (url && url.length <= 2048 && !/^(?:javascript|data|vbscript|t3-context|t3-citation):/i.test(url)) {
       return [label, style, url.replace(/\|/g, '||')];
     }
     return style ? [label, style] : [label];
@@ -143,7 +209,7 @@ export function formatMessage(message, { maxChars = 12000, preview = () => ({}) 
     }
     out.push(b);
   }
-  if (truncated) out.push({ runs: [['… (open the thread in T3 Code for the rest)', 'm']] });
+  if (truncated) out.push({ runs: [['… (open the thread in T3 Code for the rest)', 'm']], omitted: true });
   for (const a of attachments) {
     if (!used.has(a.id)) out.push({ image: picture(a.name, null, a) });
   }

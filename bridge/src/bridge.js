@@ -28,6 +28,8 @@ import { formatMessage, imageAttachments, markdownToSpeech, firstLine, escapeWow
 import { Images, clearImages } from './images.js';
 import { readImage } from './image-source.js';
 import { htmlReference } from './html-render.js';
+import { Selections, messageKey, readCitations } from './citations.js';
+import { History, historicalMessages, isPrompt } from './history.js';
 import { loadOrCreateKey, deriveKeys, open as openSealed, ENCRYPTED_VERSION } from './strip-crypto.js';
 
 export const VERSION = '0.7.0';
@@ -312,7 +314,7 @@ function formatted(message, images, budget) {
     delete block.image.ref;
     if (images) Object.assign(block.image, images.preview(request));
   }
-  return { ...body, size };
+  return { ...body, size, limit, revision: message.id && fingerprint(body.t) };
 }
 
 // Follow-ups the player sent that wait behind the run going on. T3 Code queues
@@ -323,8 +325,13 @@ function queuedFollowUps(p) {
 }
 
 export function proposedPlan(projection) {
-  const plan = [...(projection?.turnItems || [])].reverse().find((i) => i.type === 'proposed_plan' && i.markdown);
-  return plan ? plan.markdown : null;
+  const plan = planMessage(projection);
+  return plan ? plan.text : null;
+}
+
+function planMessage(p) {
+  const item = p?.turnItems?.findLast((i) => i.type === 'proposed_plan' && i.markdown);
+  if (item) return { id: item.id, role: 'plan', text: item.markdown, createdAt: item.startedAt };
 }
 
 function threadRow(t, s, proj, kids = 0) {
@@ -672,6 +679,10 @@ export class Bridge {
       if (hello.sig > this.persist.sigCounter) this.persist.sigCounter = hello.sig;
     }
     c.encrypted = sealed;
+    if (!sealed || c.view !== hello.view) {
+      c.history = c.reader = c.offered = c.navigation = c.recall = null;
+    }
+    if (c.reader && hello.gen >= c.readerGen) c.reader = null;
     if (!sealed || c.view !== hello.view || !hello.flags.includes('o') || c.flags.includes('l') !== hello.flags.includes('l')) {
       this.images?.closePages();
     }
@@ -738,19 +749,116 @@ export class Bridge {
   // ---------------------------------------------------------------------------
   // Commands from the game
 
+  historyFor(c, anchor) {
+    const thread = c.view;
+    const p = this.views.get(thread)?.projection;
+    if (!p) throw new Error('Wait for the thread to load.');
+    if (c.history && !c.history.page && anchor && !c.history.keys.has(anchor)) c.history = null;
+    if (!c.history) {
+      const items = visibleMessages(p);
+      const plan = planMessage(p);
+      if (plan?.id) items.push(plan);
+      const id = this.t3.split(thread).id;
+      c.history = new History(thread, items, p.historyCursor, async (cursor) => {
+        const page = await this.t3.threadHistory(thread, cursor);
+        const messages = historicalMessages(page.items, id, (row) => mediaEntries({ thread: { id } }, [row]).find((e) => e.role));
+        return { messages, nextCursor: page.hasMoreHistory ? page.nextCursor : null };
+      });
+    }
+    return c.history;
+  }
+
+  async conversationCommand(cmd) {
+    const [thread, action, arg] = cmd.args;
+    const c = this.client;
+    if (!c?.encrypted || c.view !== thread || !c.flags.includes('o')) throw new Error('Open the conversation first.');
+    const current = () => this.client === c && c.view === thread && c.encrypted && c.flags.includes('o');
+    const sources = c.selections ??= new Selections();
+    if (cmd.verb === 'cite' || cmd.verb === 'side') {
+      const offered = c.offered?.get(action);
+      let source;
+      if (cmd.verb === 'cite' || arg) {
+        if (!offered || offered.revision !== arg || messageKey(thread, offered.message) !== action) {
+          throw new Error('That reply changed. Select the passage again.');
+        }
+        source = sources.pin(this.t3, thread, offered.message, 'q' + cmd.id, offered.limit, ...cmd.args.slice(3));
+        if (cmd.verb === 'cite') return;
+      } else {
+        source = sources.get(thread, action);
+      }
+      if (source.thread !== thread) throw new Error('Open the original reply first.');
+      const child = await this.t3.forkSideChat(thread);
+      source.targets.add(child);
+      return child;
+    }
+    if (cmd.verb === 'history') {
+      c.navigation = cmd;
+      if (action === 'latest') {
+        c.history = null;
+        return;
+      }
+      const history = this.historyFor(c, action === 'older' ? arg : null);
+      const valid = () => current() && c.navigation === cmd && c.history === history;
+      try {
+        const page = await history.navigate(action, arg, valid, (m) => sources.locate(thread, m, ...cmd.args.slice(3)));
+        if (valid()) history.page = { ...page, cmd: cmd.id };
+      } catch (error) {
+        if (valid()) throw error;
+      }
+      return;
+    }
+    c.recall = cmd;
+    const editable = (m) => {
+      const parsed = m.role === 'user' && readCitations(m.text, this.t3, thread);
+      return parsed ? { ...m, text: parsed.prompt } : m;
+    };
+    let m;
+    if (cmd.verb === 'recall') {
+      if (!arg && !c.history?.page) c.history = null;
+      const history = this.historyFor(c);
+      const valid = () => current() && c.recall === cmd && c.history === history;
+      m = await history.prompt(action, arg, valid, editable);
+      if (!valid()) return;
+    } else {
+      m = c.offered?.get(action)?.message;
+      if (!m || messageKey(thread, m) !== action) throw new Error('That message is no longer in view.');
+      m = editable(m);
+    }
+    const page = c.history?.page;
+    const range = page?.focus === action ? page?.range : undefined;
+    const reader = m && sources.inspect(this.t3, thread, m, arg === 'raw', range);
+    c.reader = { cmd: cmd.id, thread, ...reader, prompt: (m && isPrompt(m)) || undefined };
+    c.readerGen = Infinity;
+  }
+
   async runCommand(cmd) {
     const [a0, a1, a2] = cmd.args;
-    this.log(`command ${cmd.id}: ${cmd.verb} ${cmd.verb === 'send' || cmd.verb === 'new' ? a0 : cmd.args.join(' ').slice(0, 80)}`);
+    this.log(`command ${cmd.id}: ${cmd.verb} ${cmd.verb === 'say' ? '' : a0 || ''}`);
     // Commands run side by side, and `speak` waits for the reply's text: a stop or another
     // read that arrives meanwhile is the player's latest word, so that text isn't read.
     if (SPEECH_VERBS.has(cmd.verb)) this.latestSpeech = cmd;
     let ok = true;
-    let msg = null;
+    let msg = null, open;
     try {
       switch (cmd.verb) {
+        case 'history':
+        case 'inspect':
+        case 'recall':
+        case 'cite':
+        case 'side':
+          open = await this.conversationCommand(cmd);
+          this.urgent = true;
+          break;
+        case 'reply':
         case 'send': {
+          let text = a1;
+          if (cmd.verb === 'reply') {
+            if (!this.client?.selections) throw new Error('This quote expired. Open the reply and cite it again.');
+            text = this.client.selections.reply(a0, a1, cmd.args.slice(3));
+          }
           const attachments = await this.takeShots(a0, a0);
-          await this.t3.sendMessage(a0, a1, a2 || 'auto', attachments);
+          await this.t3.sendMessage(a0, text, a2 || 'auto', attachments);
+          if (this.client?.view === a0) this.client.history = null;
           msg = attachments.length ? `Sent with ${attachments.length} screenshot${attachments.length === 1 ? '' : 's'}` : 'Sent';
           break;
         }
@@ -797,8 +905,8 @@ export class Bridge {
           if (effort) opts.effort = effort;
           if (worktree === '1') opts.worktree = true;
           const res = await this.t3.launchThread(a0, a1, attachments, opts);
-          msg = 'Thread started';
-          if (res?.threadId) this.results.push({ id: cmd.id, ok: true, open: res.threadId });
+          open = res?.threadId;
+          if (!open) msg = 'Thread started';
           break;
         }
         case 'model':
@@ -891,7 +999,7 @@ export class Bridge {
     // Until a snapshot says it acted on the addon's latest speech command, the
     // addon's speaker button goes by what the player clicked, not by `speech`.
     if (SPEECH_VERBS.has(cmd.verb) && this.client) this.client.speechCmd = Math.max(this.client.speechCmd || 0, cmd.id);
-    if (ok !== null) this.results.push({ id: cmd.id, ok, msg: msg ? escapeWow(msg) : undefined });
+    if (ok !== null) this.results.push({ id: cmd.id, ok, msg: msg ? escapeWow(msg) : undefined, ...(open && { open }) });
     if (this.results.length > 12) this.results.splice(0, this.results.length - 12);
     this.markDirty('important');
   }
@@ -959,6 +1067,10 @@ export class Bridge {
 
   async speechFor(threadId, which) {
     const t = this.t3.threads.get(threadId);
+    if (which?.startsWith?.('msg:')) {
+      const m = this.client?.view === threadId && this.client.offered?.get(which.slice(4))?.message;
+      return m ? (t?.title ? t.title + '. ' : '') + markdownToSpeech(spokenMessage(m)) : null;
+    }
     const proj = await this.projection(threadId);
     let text = lastAssistantText(proj);
     if (which === 'plan') {
@@ -1193,36 +1305,65 @@ export class Bridge {
       const t = t3.threads.get(viewId);
       if (v?.projection) {
         const p = v.projection;
-        const msgs = visibleMessages(p);
-        const pending = pendingRequest(p, this.images);
+        const c = this.client;
+        const history = c.history;
+        const page = history?.page;
+        const msgs = page ? history.items : visibleMessages(p);
+        const step = page?.step || -1;
+        const start = page ? msgs.indexOf(page.anchor) : msgs.length - 1;
+        const offered = new Map();
+        c.offered = offered;
+        const selections = c.selections ??= new Selections();
+        const pending = !page && pendingRequest(p, this.images);
         let budget = 60000;
         const out = [];
-        const plan = t && threadStatus(t) === 'plan' ? proposedPlan(p) : null;
-        const planBody = plan ? formatted({ text: plan }, this.images, 60000) : null;
-        for (let i = msgs.length - 1; i >= 0 && out.length < VIEW_MESSAGES; i--) {
-          const m = msgs[i];
+        const plan = !page && t && threadStatus(t) === 'plan' ? planMessage(p) : null;
+        const planBody = plan ? formatted(plan, this.images, 60000) : null;
+        const planKey = plan?.id && messageKey(viewId, plan);
+        if (planKey) offered.set(planKey, { message: plan, revision: planBody.revision, limit: planBody.limit });
+        for (let i = start; i >= 0 && i < msgs.length && out.length < VIEW_MESSAGES; i += step) {
+          const original = msgs[i];
+          const citation = original.role === 'user' && readCitations(original.text, t3, viewId, selections);
+          const m = citation ? { ...original, text: citation.text } : original;
+          const key = messageKey(viewId, m);
           const plainSource = m.text?.length <= 12000 && !imageAttachments(m).length;
-          const body = (plainSource && previousBodies?.get(m.text)) || formatted(m, this.images, budget);
-          if (!body || body.size > budget) break;
+          const extra = (key ? 48 : 0) + (citation ? Buffer.byteLength(JSON.stringify(citation.quotes)) : 0);
+          const available = budget - (out.length ? extra : 0);
+          const body = (plainSource && previousBodies?.get(m.text)) || formatted(m, this.images, available);
+          if (!body || body.size > available) break;
           // Pictures need fresh preview metadata and may name a file that
           // has changed. Never memoize a resolved path or texture number.
           if (plainSource && !body.b?.some((block) => block.image)) this.markdown.set(m.text, body);
-          budget -= body.size;
-          out.unshift({ r: m.role[0], t: body.t, b: body.b, at: sec(m.createdAt), live: m.streaming || undefined, n: i + 1 });
+          budget -= body.size + extra;
+          const actions = key && (citation?.prompt ?? m.text)?.trim() ? true : undefined;
+          if (actions) offered.set(key, { message: original, revision: body.revision, limit: body.limit });
+          out.push({
+            r: m.role[0], t: body.t, b: body.b, at: sec(m.createdAt), live: m.streaming || undefined, n: i + 1,
+            k: key, actions, rev: actions && body.revision, quotes: citation?.quotes,
+          });
         }
+        if (step < 0) out.reverse();
         // Each of these walks the whole turn, so ask once.
-        const sum = runSummary(p);
+        const sum = !page && runSummary(p);
         view = {
           id: viewId,
           msgs: out,
-          more: msgs.length > out.length || undefined,
+          browse: true,
+          more: out[0]?.n > 1 || !!(page ? history.cursor : p.historyCursor) || undefined,
+          history: page ? {
+            cmd: page.cmd, focus: page.focus, match: page.match, quote: (page.focus && !page.query) || undefined,
+            waiting: p.runtimeRequests?.some((r) => r.status === 'pending') || undefined,
+            newer: out.at(-1)?.n < msgs.length || undefined, forward: step > 0 || undefined,
+          } : undefined,
           pending: pending || undefined,
-          act: t && threadStatus(t) === 'working' ? escapeWow(activityLabel(p) || 'Working') : undefined,
-          err: t?.lastError ? escapeWow(String(t.lastError).slice(0, 300)) : undefined,
+          act: !page && t && threadStatus(t) === 'working' ? escapeWow(activityLabel(p) || 'Working') : undefined,
+          err: !page && t?.lastError ? escapeWow(String(t.lastError).slice(0, 300)) : undefined,
           plan: planBody?.t,
           planBlocks: planBody?.b,
+          planKey,
+          planRev: planBody?.revision,
           sum: sum ? escapeWow(sum) : undefined,
-          queued: queuedFollowUps(p) || undefined,
+          queued: (!page && queuedFollowUps(p)) || undefined,
           shots: this.shots.get(viewId)?.length || undefined,
         };
       } else {
@@ -1263,6 +1404,7 @@ export class Bridge {
       threads: list,
       older: t3.olderSettled || undefined,
       view,
+      reader: this.client?.reader || undefined,
       fam,
       usage,
       dict: this.dictation,
@@ -1591,6 +1733,7 @@ export class Bridge {
       this.log(`publish recovered after ${count} failed ${count === 1 ? 'try' : 'tries'} (${((Date.now() - since) / 1000).toFixed(1)}s)`);
     }
     for (const r of this.results) r.sent = true;
+    if (snapshot.reader && c) c.readerGen = Math.min(c.readerGen, gen);
     this.sentSpeaking = !!snapshot.speech.on;
     this.lastGen = gen;
     this.persist.gen = gen;
