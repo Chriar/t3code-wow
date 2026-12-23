@@ -16,8 +16,8 @@ local WIDTH = 260
 -- it were one of its sections: under the last one (Quests, usually), under the
 -- "All Objectives" header when that's collapsed, or in the tracker's place when the
 -- tracker has nothing to show. It only anchors to the tracker and never runs inside
--- it, so the tracker's secure quest-item buttons stay untouched. Dragging it (after
--- /t3 unlock) gives it a spot of its own; "Reset tracker" in Settings brings it back.
+-- it, so the tracker's secure quest-item buttons stay untouched. Shift-drag gives
+-- it a spot of its own. "Reset tracker" in Settings brings it back.
 local function AttachState()
 	local p = ns.db.settings.trackerPoint
 	if p then return "custom" end
@@ -163,6 +163,44 @@ local function CreateLine(parent)
 	return b
 end
 
+-- Shift lets the player move the section once without changing the lock.
+-- A drag also gets a mouse-up, which shouldn't open or close the window.
+local function SetupHeader(header, f)
+	local clicked
+	header:EnableMouse(true)
+	header:RegisterForDrag("LeftButton")
+	header:HookScript("OnMouseDown", function(_, button)
+		if button == "LeftButton" then clicked = ns.db.settings.trackerLocked end
+	end)
+	header:SetScript("OnDragStart", function()
+		clicked = false
+		if ns.db.settings.trackerLocked and not IsShiftKeyDown() then return end
+		f:StartMoving()
+		K.dragging = header
+	end)
+	local function StopDrag()
+		if K.dragging ~= header then return end
+		K.dragging = nil
+		f:StopMovingOrSizing()
+		f:SetUserPlaced(false)
+		local point, _, rel, x, y = f:GetPoint()
+		ns.db.settings.trackerPoint = { point, rel, x, y }
+		DefaultPoint(f)
+	end
+	header:SetScript("OnDragStop", StopDrag)
+	header:HookScript("OnHide", StopDrag)
+	header:SetScript("OnMouseUp", function(_, button)
+		if button == "LeftButton" and clicked then
+			clicked = false
+			ns.Main:Toggle()
+		end
+	end)
+	ns.UI.Tooltip(header, "T3 Code", function()
+		if ns.db.settings.trackerLocked then return "Click to open or close. Hold Shift and drag to move the tracker." end
+		return "Drag to move the tracker. Type /t3 lock to lock it in place."
+	end)
+end
+
 function K:Create()
 	if self.frame then return end
 	local f = CreateFrame("Frame", "T3CodeTracker", UIParent)
@@ -197,20 +235,7 @@ function K:Create()
 		end
 	end
 	header.Text:SetText("T3 Code")
-	header:EnableMouse(true)
-	header:RegisterForDrag("LeftButton")
-	header:SetScript("OnDragStart", function()
-		if not ns.db.settings.trackerLocked then f:StartMoving() end
-	end)
-	header:SetScript("OnDragStop", function()
-		f:StopMovingOrSizing()
-		f:SetUserPlaced(false)
-		local point, _, rel, x, y = f:GetPoint()
-		ns.db.settings.trackerPoint = { point, rel, x, y }
-	end)
-	header:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and ns.db.settings.trackerLocked then ns.Main:Toggle() end
-	end)
+	SetupHeader(header, f)
 	f.Header = header
 
 	-- The module header template calls GetParent():ToggleCollapsed().
@@ -239,20 +264,7 @@ function K:EnsureModern()
 	band:SetPoint("TOPRIGHT")
 	band:SetHeight(BAND)
 	band:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
-	band:EnableMouse(true)
-	band:RegisterForDrag("LeftButton")
-	band:SetScript("OnDragStart", function()
-		if not ns.db.settings.trackerLocked then f:StartMoving() end
-	end)
-	band:SetScript("OnDragStop", function()
-		f:StopMovingOrSizing()
-		f:SetUserPlaced(false)
-		local point, _, rel, x, y = f:GetPoint()
-		ns.db.settings.trackerPoint = { point, rel, x, y }
-	end)
-	band:SetScript("OnMouseUp", function(_, button)
-		if button == "LeftButton" and ns.db.settings.trackerLocked then ns.Main:Toggle() end
-	end)
+	SetupHeader(band, f)
 	local label = band:CreateFontString(nil, "ARTWORK", "T3ModernBodyBold")
 	label:SetPoint("LEFT", 10, 0)
 	label:SetText("T3 Code")
@@ -470,7 +482,7 @@ end)
 -- Follow the tracker when it collapses, empties or comes back. Twice a second is
 -- plenty for a collapse the player can see.
 C_Timer.NewTicker(0.5, ns.Safe(function()
-	if not K.frame then return end
+	if not K.frame or K.dragging then return end
 	local otf = ObjectiveTrackerFrame
 	local resized = otf and K.attached ~= "custom" and K.attached ~= "screen" and math.abs((otf:GetWidth() or 0) - K.frame:GetWidth()) > 1
 	if K.attached ~= AttachState() or resized then DefaultPoint(K.frame) end

@@ -51,7 +51,7 @@ end
 local CHECKS = {
 	{ section = "tracker", key = "tracker", label = "Show T3 Code in the tracker area", title = "Show in the tracker area", desc = "Lists what's running, what needs you, and what just finished.", after = function() ns.Tracker:Refresh() end },
 	{ section = "tracker", key = "trackerAlways", label = "Keep its header when nothing is running", title = "Keep the header when idle", desc = "Leaves the section in place between threads.", after = function() ns.Tracker:Refresh() end },
-	{ section = "tracker", key = "trackerLocked", label = "Lock the tracker in place", title = "Lock the tracker in place", desc = "The section stays where you put it. Click its header to open the window.", after = function() ns.Tracker:Refresh() end },
+	{ section = "tracker", key = "trackerLocked", label = "Lock the tracker (Shift-drag to move)", title = "Lock the tracker in place", desc = "Hold Shift and drag the T3 Code header to move it even when locked.", after = function() ns.Tracker:Refresh() end },
 	{ section = "notices", key = "toasts", label = "Pop up a notice when a thread finishes or needs you", title = "Pop up a notice", desc = "When a thread finishes or needs you." },
 	{ section = "notices", key = "sounds", label = "Play a sound with notices", title = "Play a sound", desc = "A short sound along with the notice." },
 	{ section = "notices", key = "quietInstances", label = "Stay quiet in dungeons, raids and PvP", title = "Stay quiet in dungeons, raids and PvP", desc = "Notices and read-aloud wait until you're out. They always wait during combat.", tip = "Notices and read-aloud wait until you're out. They always wait during combat.", after = function() ns.Transport:Touch() end },
