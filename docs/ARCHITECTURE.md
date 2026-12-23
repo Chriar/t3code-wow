@@ -113,12 +113,14 @@ C  id  verb  args…                      (one per queued command)
 - `flags`:
   - `o`: window open
   - `l`: light appearance for HTML pages
+  - `m`: the addon can draw moving elements and horizontal range controls on HTML pages
   - `t`: tracker on
   - `g`: gamepad UI
   - `r`: read finished replies with the desktop voice
   - `s`: sound signals unavailable
 - Verbs:
   - `send`, `new`, `stop`
+  - `annotate threadId texture rectangle…` attaches a marked copy of a preview to the local screenshot queue
   - `history threadId action [value …]` moves the open view to `older` or `newer` messages using a boundary key, runs a literal `find`, steps through matching messages with `prev` and `next`, follows a quote with `jump`, or returns to `latest`
   - `inspect threadId key text|raw` reads a whole message for Markdown copying or editing. `recall threadId older|newer [key]` reads a previous prompt without changing the transcript
   - `cite threadId key revision from to length` remembers a selected passage. `side` takes the same arguments and opens a side chat without sending a message
@@ -128,7 +130,7 @@ C  id  verb  args…                      (one per queued command)
   - `approve`, `answer`
   - `speak`, `say`, `hush`, `dictate`
   - `image threadId key` loads a preview offered in the current view
-  - `page threadId key texture action [x y]` sends a click in page pixels, a page step (`prev` or `next`) or `reset`
+  - `page threadId key texture action [x y]` sends a click in page pixels, a page step (`prev` or `next`), `reset` or `animate`. A `drag` adds two end coordinates. A `text` action adds the replacement string for an offered editor
   - `ping`
 
 The strip is drawn only while something is unacknowledged. "Something" means a status
@@ -229,9 +231,17 @@ Until it hears a hello, the bridge doesn't know where the addon is, so `t3code-w
 
 ## Conversation layout and image delivery
 
-`markdown.js` parses blocks and inline runs before any WoW escapes are added. `format.js` keeps a message's `t` for older addons and read-aloud, and adds `b` when the window needs layout information. The equivalent plan fields are `plan` and `planBlocks`. Each run carries escaped text, optional styles and an optional copy target. The addon creates its own buttons over links. Text from a message cannot select a game hyperlink handler or a texture path. The same visible messages supply the bridge's speech indices, including messages with only an image.
+`markdown.js` parses blocks and inline runs before any WoW escapes are added. `format.js` keeps a message's `t` for older addons and read-aloud, and adds `b` when the window needs layout information. The equivalent plan fields are `plan` and `planBlocks`. Each run carries escaped text and optional fields for style, copy target, formula index and file index. The addon creates its own buttons over links. Text from a message cannot select a game hyperlink handler or a texture path. The same visible messages supply the bridge's speech indices, including messages with only an image.
+
+File citations in replies show a filename or caption. Local Markdown links and citations for the same document share a preview. The run's file index refers to an image block in that message, so a cached layout never owns a texture or a pending request. The addon sends the opaque preview key on click. Only a matching file in the current view can open on delivery. The command id distinguishes a failed retry from the prior error. Closing the notice cancels the pending open.
+
+`UI/Reader.lua` anchors the reader to the thread's conversation pane. It temporarily takes over the chat controls and the window's Escape entry. The transcript and draft remain in place. PDFs start with the whole page visible. Text documents use the available width up to their native size. Scrolling within a texture changes its crop locally. For longer documents the bridge sends the capture's vertical position and the full scrollable height. The reader uses these positions to preserve the reading direction when the last two captures overlap. Published HTML retains its separate interactive viewer.
 
 `UI/Markdown.lua` measures the actual fonts and column widths at the current window size. The ScrollBox keeps a single message header with the speaker and recycles separate text and image rows. `UI/Preview.lua` handles expanding pictures and selecting text to copy. Image details belong to the existing view hash. The bridge publishes the text without waiting for image work, then marks the view dirty as previews finish. Updates follow the usual slot pacing.
+
+The bridge applies different Markdown rules to prompts and replies. Prompts preserve soft line breaks and treat HTML, single tildes and inline formulas as literal text. The formatting cache separates these roles. Details use a summary and a nesting level. The addon stores disclosure state per message and resolves jumps after laying out visible rows. A link into a closed section opens the required ancestors. A mouse selection stops at folded text so a citation stays contiguous.
+
+`UI/Draft.lua` parses the unsent message, the temporary sending row and explicitly previewed Markdown fences. It handles reference definitions before laying out inline runs. It never loads a picture or sends draft content to the bridge. Table copy works from the original cells in either display width. Markdown export keeps column alignment and CSV export quotes cell delimiters.
 
 The bridge reuses unchanged Markdown from the last snapshot and resolves pictures afresh. The addon caches measured blocks by style, width and content. It resolves heading jumps separately for each message. When row heights and control identities stay the same, `UI/Transcript.lua` updates the affected rows in place. An HTML click changes just the action label until the bridge has a new picture.
 
@@ -259,11 +269,27 @@ Published HTML comes from the `htmlRender` reference in a completed `html_render
 
 T3 can send a shorter activity history than message history. For the open conversation, the bridge uses the history cursor to find older pictures and pages belonging to the visible messages. It keeps only recent references and message positions as new activity arrives. If history is unavailable, the current reply still appears.
 
-`UI/Html.lua` scales the page texture and maps clicks back to original pixels. Controller selection uses the centers of up to 24 visible controls. The bridge checks the selected thread, open window, page key, texture number, action and coordinates. It takes one screenshot per action and freezes the page between captures. The view records the completed command id even when the picture was unchanged. Acknowledging the strip alone does not finish the interaction. At most three browser sessions are kept, with a two-minute idle timeout. Closing the window, changing the selected thread or leaving the game releases the sessions. A page that loses its previous interactive state resets before it accepts another click.
+`UI/Html.lua` scales the page texture and maps clicks back to original pixels. Controller selection uses the centers of up to 24 visible controls. The bridge checks the selected thread, open window, page key, texture number, action and coordinates. It normally takes one screenshot per action and freezes the page between captures. A drag sends both endpoints on release. Text entry replaces an eligible field only after a second hit test in the offline browser. Field values never travel back to the game as text. The view records the completed command id even when the picture was unchanged. Acknowledging the strip alone does not finish the interaction. At most three browser sessions are kept, with a two-minute idle timeout. Closing the window, changing the selected thread or leaving the game releases the sessions. A page that loses its previous interactive state resets before it accepts another click.
 
-For a quick page action, the bridge allows up to 200 ms for the picture to go out with its acknowledgement. New strip input and other pending results can still go immediately. For the first second after an action the addon listens for a reply more often, keeping the same sound verification delay, minimum load gap and stale-bell backoff.
+With the `m` flag, `card-motion.js` samples up to 16 small elements with repeating CSS translations. It measures 24 positions per cycle in the browser's isolated world. Matching paths share a track. It captures the moving elements on a transparent background and packs them into the unused right margin of the page texture. The still and its moving elements share a single reserved name. `UI/Card.lua` interpolates the paths at up to 30 updates per second while the card is visible. This uses no extra messages, slots or live browser frames. Unsupported effects stay in the still image. A page without local motion can still request the short recorded loop. Older addons get the complete still image.
+
+The browser supplies numeric rectangles for button feedback and the bounds, value, step, color and document-local identity of each supported horizontal slider. The addon draws the slider immediately. A released drag sends one command. If a second drag finishes before the first response, only its latest destination is kept. It is sent against the confirmed texture only if the same control and bounds are still present. A reset, rejection, closed window or different page cancels the queued change. Browser scripts determine the actual result.
+
+For a quick page action, the bridge allows up to 200 ms for the picture to go out with its acknowledgement. New strip input and other pending results can still go immediately. On Windows, the persistent helper can check for a gesture more often while the player is using a loaded card and the strip corner is uncovered. After a gesture the addon gives the renderer a short head start before probing. One verified bell for an outstanding gesture can use the bridge's 250 ms urgent publish interval in place of the normal 600 ms load gap. The sound verification delay, control file, stale-bell backoff and rule for advancing the bell counter are unchanged.
 
 The installer creates 128 empty names inside `T3Code/Media/Previews`. `images.js` replaces an unused file atomically before publishing its number. The bridge records content hashes and dimensions in its state to reuse identical images and never assign a different picture to a name the game might have cached. A UI reload keeps the same names. The bridge clears the generated files when it observes the game exit and when a new client starts. The slot manifests, bells and encrypted strip format are unchanged.
+
+### Generated media
+
+Inline formulas keep their original TeX in the text runs. The optional fourth field of a run is an index into a transparent texture shared by up to 24 distinct formulas in one message. The first block using it carries the texture dimensions and each formula's crop and baseline. A missing crop falls back to source, including during streaming. The game positions and tints the formula alongside native text and links. Selection treats each formula as a single span with the byte length of its source.
+
+Markdown documents use the same opt-in file access and path checks as other text attachments. The bridge parses a bounded excerpt, then an offline document creates only known presentation elements and text nodes. No source markup, links or file paths become executable DOM content. The `source` page action switches the existing document between text and formatted content. Other documents reject the action.
+
+The local T3 Code web client supplies static diagram, math and PDF modules. Only generated viewers can import these modules. The bridge reads the bundles from the running loopback server without credentials, serves exact filenames over the browser's isolated pipe and passes input as encoded data. Published HTML pages have no such module access. On incompatible builds the addon keeps the source or displays an unavailable preview. The document reader handles bounded XML entries in ZIP containers without extracting files or following relationships.
+
+Image zoom, panning and rectangle drawing are local. Applying marks sends the displayed texture number and up to eight rectangles. The bridge verifies that the picture belongs to the current view and uses its decoded, cropped pixels to make a new PNG. It stays in the same pending attachment queue as screenshots.
+
+Short video previews and requested HTML loops use at most 48 sampled frames, packed 16 per texture. The enlarged viewer advances texture coordinates locally and stops on dismissal. Audio uses 24 kHz mono WAV files next to numbered preview textures. Their names are created at install, indexed at game launch and cleared with the textures when the client exits. The playback files are separate from the signaling bells.
 
 ## T3 Code side
 

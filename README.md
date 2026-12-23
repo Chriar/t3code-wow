@@ -119,7 +119,11 @@ This removes the addon and its update folders, its settings in the game, the bri
 
 ### Reading a conversation
 
-Messages, questions and plans show headings, emphasis, strikethrough, inline and fenced code, quotes, nested lists, task lists, rules, links and tables. A wide table switches to labeled rows in a narrow window. Click an internal link or footnote to jump within the message. Click an external link, inline code or a code block's **Copy** button to select the text, then press Ctrl+C (Command+C on Mac). Task lists are read-only.
+Messages, questions and plans show headings, emphasis, strikethrough, inline and fenced code, quotes, callouts, nested lists, task lists, rules, links and tables. Task lists are read-only. Click a details summary to expand or collapse it. Heading links and footnotes open any folded sections on the way to their destination.
+
+Click an external link, inline code or a code block's **Copy** button to select the text, then press Ctrl+C (Command+C on Mac). For a fenced Markdown example, choose **Preview** to see it formatted or **Source** to return to the code. **Copy** always selects the original code. A wide table switches to labeled rows in a narrow window. Choose **Markdown** or **CSV** below the table to copy it in that format.
+
+On a controller, use Up and Down to move between rows, Left and Right to choose a control on the row and A to activate it.
 
 **Cite a reply or plan.** Drag across the words in the conversation, then choose **Cite** beside the selection. Right-click a paragraph or click **…** beside the time to select the whole message. Click the quote above the message box to add a comment and press Enter to save it. **Source** jumps back to the original message, and **Remove** takes the quote out of the draft. When you have several quotes, click the count to cycle through them. A quote can hold up to 8,000 characters. The bridge keeps draft sources in memory, so finish sending before a UI reload or bridge restart.
 
@@ -131,15 +135,31 @@ Messages, questions and plans show headings, emphasis, strikethrough, inline and
 
 On a controller, move to a message with the D-pad and press A. Up and Down select individual lines, Left and Right choose an action, A confirms and B clears the selection.
 
+Choose **Preview** beside the message box to check formatting while typing. **Back** returns to the conversation without changing the draft. Your messages keep line breaks, single tildes and literal HTML. Drafts and examples are formatted locally. Pictures appear as captions and equations as source. Typing never fetches a link or uses a live update.
+
 ### Pictures and interactive pages
 
 Image attachments, embedded raster images and pictures in the local thread's project or worktree appear inline. Click a picture to enlarge it and click again to return. On a controller, use the D-pad to reach a picture, A to expand and B to return. For tool results, select **Load from T3 Code** to see the picture. A picture from a public HTTPS site shows **Load from** and the host first. Only selecting it contacts that site. The site will see a request from your computer.
 
-Pages published with T3 Code's `html_render` appear where the agent shared them. Click buttons and chart controls in the conversation. Right-click the page or select **Enlarge** to use the mouse wheel, **Page up**, **Page down** and **Reset**. Click outside the page or press Esc to return. On a controller, press A to enlarge the page, use the D-pad to choose a control and press A to click. LB and RB scroll, X resets and B returns.
+In an enlarged picture, use the wheel to zoom and drag to pan. **Mark** lets you drag up to eight rectangles. **Attach** adds a marked copy to the draft. Press **Send** when you are ready. On a controller, LB/RB zooms, the D-pad pans, X starts marking, A selects two corners and Y attaches the copy.
 
-The bridge uses the Chrome Headless Shell installed by T3 Code. It renders self-contained pages offline and sends a still picture after each interaction. Allow a moment for the picture to update. The three most recent pages load automatically. Choose **Load from T3 Code** for older ones. The page can reset after two minutes of inactivity, switching threads or closing the window. Use T3 Code itself for continuous animation, typing, dragging or opening websites.
+T3 Code's local viewer can render Mermaid diagrams and equations in `math`, `tex` or `latex` fences. In replies, formulas between dollar signs or LaTeX delimiters appear alongside the surrounding words. Click an inline formula to copy its TeX. Right-click a diagram or displayed equation to copy its source. If rendering fails, the source stays readable.
 
-For best results use PNG or JPEG. Other formats depend on the system's image decoders. Pictures are still previews up to 1,024 pixels on the long side. The bridge limits each source to 12 MiB and each raster image to 24 megapixels. It shows up to 12 previews in the current transcript. Pictures and distinct HTML frames share 128 texture names per game session. If they run out, restart the game. If a preview is unavailable, its caption stays in the conversation.
+Click a file title or choose **Open preview** on an attachment. On a controller, select it and press A. The conversation stays visible while the file loads. The reader opens in the conversation pane, leaving the game and thread list visible. Choose **Back to chat**, press Esc or press B to return to your draft. Esc and B also cancel a pending open. Right-click a file title to copy the link or cited filename.
+
+In a Markdown file, switch between **Source** and **Preview** with the button or controller Y. The formatted view shows the first 24,000 characters. The source view can show up to 120,000 bytes. Links and image captions inside a document never open or load anything.
+
+PDFs open one page at a time. Choose **Fit width** to read small print and **Fit page** to see the whole page. Controller A switches between the two. Scroll with the wheel or D-pad. **Prev** and **Next** or LB and RB turn pages. **First** or X returns to the start. Word previews keep the title, headings and paragraphs. Other office files and text files show a text excerpt.
+
+Audio previews play up to 30 seconds and video previews show up to six seconds at eight frames per second. Select **Play** or press A to start and stop playback. Formats depend on T3 Code's browser. Restart WoW once after installing if sound previews are new to this session.
+
+Pages published with T3 Code's `html_render` appear where the agent shared them. Click buttons, drag a control or choose a text field and enter a replacement. Press **Apply** to send the value to the card. Avoid sensitive information. The card's own scripts can read what you enter. Right-click the page or select **Enlarge** to use the mouse wheel, **Page up**, **Page down** and **Reset**. Click outside the page or press Esc to return. On a controller, press A to enlarge the page, use the D-pad to choose a control and press A to click. LB and RB scroll, X resets and B returns.
+
+Small repeating movements can play right in the conversation. Enlarge the card to pause or resume them with **Pause**, **Play** or controller Y. For other animations, **Play** captures a three-second loop. Standard horizontal sliders follow the pointer and show the value while you drag. Release to update the rest of the card. If you drag again while waiting, the last position wins.
+
+The bridge uses T3 Code's Chrome Headless Shell to render self-contained pages offline. The three most recent pages load automatically. Choose **Load from T3 Code** for older ones. The page can reset after two minutes of inactivity, switching threads or closing the window. Use T3 Code itself for complex live animation, opening websites and full media playback.
+
+For best results use PNG or JPEG. Other formats depend on the system's image decoders. Pictures are still previews up to 1,024 pixels on the long side. The bridge limits each source to 12 MiB and each raster image to 24 megapixels. It shows up to 12 previews in the current transcript. Pictures, document pages, HTML frames and animation sheets share 128 texture names per game session. If they run out, restart the game. If a preview is unavailable, its caption stays in the conversation.
 
 ## Commands
 
