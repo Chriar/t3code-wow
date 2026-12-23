@@ -47,10 +47,12 @@ end
 
 local function Selectable(ed)
 	return ed.kind == "option" or (ed.kind == "image" and ed.active) or (ed.kind == "msg" and ed.msg.actions)
+		or (ed.kind == "md" and ed.key and #ed.hits > 0)
 end
 
-local function RowControl(frame, ed)
+local function RowControl(frame, ed, index)
 	if ed and ed.kind == "msg" then return frame and frame.Actions end
+	if ed and ed.kind == "md" then return frame and frame.Hits and frame.Hits[index or 1] end
 	return frame
 end
 
@@ -64,7 +66,7 @@ local function ConversationRows()
 		{ bar.Up, bar.Kids },
 		{ history.Search, history.Prev, history.Next, history.Latest },
 		{ draft.Next, draft.Quote, draft.Source, draft.Remove },
-		{ main.composer, ns.History.toggle },
+		{ main.composer, ns.History.toggle, ns.Draft.button },
 	}
 end
 
@@ -103,8 +105,11 @@ function G:Candidates()
 		end
 		local tbox = ns.Transcript.scrollBox
 		tbox:ForEachFrame(function(frame, ed)
-			frame = RowControl(frame, ed)
-			if Selectable(ed) and InsideBox(frame, tbox) then add(frame, tbox, ed) end
+			if not Selectable(ed) then return end
+			for i = 1, ed.kind == "md" and #ed.hits or 1 do
+				local control = RowControl(frame, ed, i)
+				if control and InsideBox(control, tbox) then add(control, tbox, ed) end
+			end
 		end)
 		for _, key in ipairs(main.BAR_KEYS) do add(f.Bar[key]) end
 	elseif main.page == "settings" then
@@ -162,13 +167,14 @@ function G:ResetCursor()
 end
 
 -- What a list row shows (rows are recycled, so remember content, not the frame).
-local function RowKey(ed)
+local function RowKey(ed, index)
 	if not ed then return nil end
 	if ed.thread then return "t:" .. ed.thread.id end
 	if ed.header then return "h:" .. tostring(ed.key) end
 	if ed.kind == "msg" and ed.msg.actions then return "m:" .. ed.msg.k end
 	if ed.kind == "option" then return "o:" .. tostring(ed.key or ed.label) end
 	if ed.kind == "image" then return "i:" .. ed.key end
+	if ed.kind == "md" and ed.key and ed.hits[index] then return "md:" .. ed.key .. ":" .. index end
 	if ed.value ~= nil then return "d:" .. tostring(ed.value) end
 end
 
@@ -185,7 +191,7 @@ local function KeyOfFrame(w)
 	for _, box in ipairs(Boxes()) do
 		local found
 		box:ForEachFrame(function(frame, ed)
-			if RowControl(frame, ed) == w then found = RowKey(ed) end
+			if RowControl(frame, ed, w._markdownIndex) == w then found = RowKey(ed, w._markdownIndex) end
 		end)
 		if found then return found, box end
 	end
@@ -199,8 +205,9 @@ function G:Reresolve()
 	for _, box in ipairs(Boxes()) do
 		local hit
 		box:ForEachFrame(function(frame, ed)
-			frame = RowControl(frame, ed)
-			if not hit and RowKey(ed) == self.selectedKey and InsideBox(frame, box) then hit = frame end
+			local index = self.selected and self.selected._markdownIndex
+			frame = RowControl(frame, ed, index)
+			if not hit and frame and RowKey(ed, index) == self.selectedKey and InsideBox(frame, box) then hit = frame end
 		end)
 		if hit then
 			local key = self.selectedKey
@@ -415,6 +422,22 @@ function G:ExplicitMove(cur, dirKey)
 	end
 
 	if zone == "convo" then
+		-- Up/down steps between rows. Left/right reaches all the controls
+		-- within a Markdown row, including a code fence's source switch.
+		if cur.ed and cur.ed.kind == "md" and (dirKey == "PADDLEFT" or dirKey == "PADDRIGHT") then
+			local current = cur.ed.hits[cur.w._markdownIndex]
+			local nearest, distance
+			for i, hit in ipairs(cur.ed.hits) do
+				local gap = (hit.y - current.y) * 10000 + hit.x - current.x
+				if dirKey == "PADDLEFT" then gap = -gap end
+				if gap > 0 and (not distance or gap < distance) then nearest, distance = i, gap end
+			end
+			if nearest then
+				local control = RowControl(cur.box:FindFrame(cur.ed), cur.ed, nearest)
+				if control then self:Highlight(control) end
+				return true
+			end
+		end
 		local h = right.Header
 		local rows = {}
 		for n, ws in ipairs(ConversationRows()) do
@@ -452,7 +475,7 @@ function G:ExplicitMove(cur, dirKey)
 			for i = 2, 4 do
 				if rows[i][1] then table.insert(seq, { w = rows[i][1], row = rows[i] }) end
 			end
-			if main.mode ~= "new" then
+			if main.mode ~= "new" or ns.Draft.active then
 				for _, i in ipairs(OptionIndexes(true)) do table.insert(seq, { index = i }) end
 			end
 			if rows[5][1] then table.insert(seq, { w = rows[5][1], row = rows[5] }) end
@@ -603,6 +626,8 @@ local function Back()
 	local open = UI.ListOpen()
 	if open then
 		open:Hide()
+	elseif ns.Draft.active then
+		ns.Draft:Close()
 	elseif box and box:HasFocus() then
 		box:ClearFocus()
 	elseif main.page ~= "threads" then
@@ -642,7 +667,8 @@ function G:OnButtonDown(key)
 		return false
 	end
 	if ns.Markdown.IsOpen() then
-		if key == "PAD1" or key == "PAD2" then ns.Markdown.Close() end
+		if ns.Inspect.active then ns.Inspect:Button(key)
+		elseif key == "PAD1" or key == "PAD2" then ns.Markdown.Close() end
 		return false
 	end
 	local main = ns.Main

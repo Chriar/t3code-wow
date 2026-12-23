@@ -53,30 +53,40 @@ end
 
 local function Document(m)
 	local text, starts = Body(m)
-	local rows, cursor = {}, 1
+	local rows, visible, gaps, cursor = {}, {}, {}, 1
 	for _, ed in ipairs(ns.Transcript.items or {}) do
 		if ed.source and ed.source.k == m.k and ed.source.rev == m.rev then
 			local labels = {}
 			if ed.kind == "msg" and not m.b then
 				labels[1] = { start = 0, stop = #text }
 			elseif ed.kind == "md" then
-				cursor = math.max(cursor, (starts[ed.block] or 0) + 1)
+				cursor = math.max(cursor, (starts[ed.block] or 0) + (ed.layout.offset or 0) + 1)
 				for i, spec in ipairs(ed.labels) do
 					local value = spec.code or spec.text
 					if not spec.decoration and value ~= "" then
 						local a, b = text:find(value, cursor, true)
 						if a then
-							labels[#labels + 1] = { index = i, start = a - 1, stop = b,
+							labels[#labels + 1] = { index = i, start = a - 1, stop = b, formula = spec.clip ~= nil,
 								tags = spec.code and spec.code ~= spec.text and Tags(spec.text) or nil }
 							cursor = b + 1
 						end
 					end
 				end
 			end
-			if #labels > 0 then rows[ed] = labels end
+			if #labels > 0 then
+				rows[ed] = labels
+				if ed.block then visible[ed.block] = true end
+			end
 		end
 	end
-	return { message = m, revision = m.rev, text = text, rows = rows }
+	-- A native citation is a contiguous range. Stop a drag at folded
+	-- text instead of silently sending the words the player can't see.
+	for i, b in ipairs(m.b or {}) do
+		if not visible[i] and not b.omitted and (b.runs or b.rows or b.code) then
+			gaps[#gaps + 1] = { start = math.max(0, starts[i] - 1), stop = starts[i + 1] or #text }
+		end
+	end
+	return { message = m, revision = m.rev, text = text, rows = rows, gaps = gaps }
 end
 
 local function RawIndex(part, offset)
@@ -113,7 +123,7 @@ local function Visit(doc, fn)
 		local labels = doc.rows[ed]
 		if not labels then return end
 		for _, part in ipairs(labels) do
-			local fs = part.index and frame.Labels[part.index] or frame.Body
+			local fs = part.formula and frame.Formulas and frame.Formulas[part.index] or part.index and frame.Labels[part.index] or frame.Body
 			if fs and fn(frame, fs, part) then return end
 		end
 	end)
@@ -122,7 +132,16 @@ end
 local function Position(doc, x, y, starting)
 	local best, distance, inside
 	Visit(doc, function(_, fs, part)
-		if inside or not fs.FindCharacterIndexAtCoordinate then return end
+		if inside then return end
+		if part.formula then
+			local left, bottom = fs:GetLeft(), fs:GetBottom()
+			if left and bottom and x >= left and x <= left + fs:GetWidth() and y >= bottom and y <= bottom + fs:GetHeight() then
+				inside, best = true, x < left + fs:GetWidth() / 2 and part.start or part.stop
+				return true
+			end
+			return
+		end
+		if not fs.FindCharacterIndexAtCoordinate then return end
 		local index, hit = fs:FindCharacterIndexAtCoordinate(x, y)
 		if not index then return end
 		if hit then
@@ -155,8 +174,13 @@ local function Paint()
 	local ink = ns.Markdown.Palette().blue
 	Visit(doc, function(frame, fs, part)
 		local a, b = math.max(doc.from, part.start), math.min(doc.to, part.stop)
-		if a >= b or not fs.CalculateScreenAreaFromCharacterSpan then return end
-		local areas = fs:CalculateScreenAreaFromCharacterSpan(RawIndex(part, a), RawIndex(part, b))
+		if a >= b then return end
+		local areas
+		if part.formula then
+			areas = { { left = 0, bottom = 0, width = fs:GetWidth(), height = fs:GetHeight() } }
+		elseif fs.CalculateScreenAreaFromCharacterSpan then
+			areas = fs:CalculateScreenAreaFromCharacterSpan(RawIndex(part, a), RawIndex(part, b))
+		end
 		for _, rect in ipairs(areas or {}) do
 			local i = (frame._selectionCount or 0) + 1
 			if i == 1 then S.painted[#S.painted + 1] = frame end
@@ -209,7 +233,12 @@ end
 
 local function Drag(doc, x, y)
 	local index = Position(doc, x, y)
-	if index and index ~= doc.cursor then
+	if not index then return end
+	for _, gap in ipairs(doc.gaps) do
+		if doc.anchor <= gap.start then index = math.min(index, gap.start)
+		elseif doc.anchor >= gap.stop then index = math.max(index, gap.stop) end
+	end
+	if index ~= doc.cursor then
 		doc.cursor = index
 		S.Range(doc.anchor, index)
 	end
@@ -284,7 +313,7 @@ function S.Rebind()
 	if not current or not current.actions then ns.Actions:Close() return end
 	local fresh = Document(current)
 	if not next(fresh.rows) or fresh.text:sub(1, doc.to) ~= doc.text:sub(1, doc.to) then ns.Actions:Close() return end
-	doc.rows, doc.message, doc.text, doc.lines = fresh.rows, current, fresh.text, nil
+	doc.rows, doc.message, doc.text, doc.lines, doc.gaps = fresh.rows, current, fresh.text, nil, fresh.gaps
 	Paint()
 end
 

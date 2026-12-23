@@ -32,7 +32,10 @@ local CELL = 3 -- physical pixels per strip square
 -- 34 pixels, and still where older bridges look for the strip.
 local INSET = 9
 local SIGNAL_POLL = 0.5
-local PAGE_POLL = 0.1 -- only for the first second after a page action
+-- Give capture and rendering a head start. Listening immediately usually
+-- tests an empty file and wastes the whole sound verification interval.
+local PAGE_FIRST, PAGE_POLL = 0.12, 0.04
+local PAGE_LOAD_GAP = 0.25 -- matches the bridge's urgent publish interval
 -- While a slot that brought nothing new makes us wait, probe less often: a bell held open
 -- by our probes is one the bridge can't empty on Windows, which would hold up its next update.
 local WAITING_POLL = 2
@@ -201,7 +204,13 @@ end
 
 function T:LoadNextSlot(why)
 	local now = GetTime()
-	if self.lastLoadAt and now - self.lastLoadAt < MIN_LOAD_GAP and why ~= "bootstrap" then return end
+	-- Let one verified bell answer a new, still visible player gesture.
+	-- No faster retries or speculative slot reads, even on a stale ring.
+	local requested = why == "signal" and link and self.stripShown and ns.windowOpen
+		and self.pageListenAt and now >= self.pageListenAt and now < self.pagePollUntil
+	local gap = requested and PAGE_LOAD_GAP or MIN_LOAD_GAP
+	if self.lastLoadAt and now - self.lastLoadAt < gap and why ~= "bootstrap" then return end
+	self.pageListenAt = nil
 	while self.slotCursor <= self.slotCount and C_AddOns.IsAddOnLoaded(SlotName(self.slotCursor)) do
 		self.slotCursor = self.slotCursor + 1
 	end
@@ -355,7 +364,9 @@ function T:Send(verb, ...)
 	end
 	db.cmdId = (db.cmdId or 0) + 1
 	local cmd = { id = db.cmdId, verb = verb, args = { ... }, at = GetTime() }
-	if verb == "page" then self.pagePollUntil = cmd.at + 1 end
+	if verb == "page" or verb == "image" then
+		self.pageListenAt, self.pagePollUntil = cmd.at + PAGE_FIRST, cmd.at + 0.9
+	end
 	table.insert(self.queue, cmd)
 	self:Unstale()
 	self:Touch()
@@ -364,7 +375,7 @@ end
 
 function T:Flags()
 	local s = ns.db.settings
-	local f = ""
+	local f = "m" -- can play the motion layers packed beside a card
 	if ns.windowOpen then f = f .. "o" end
 	local theme = ns.Theme and ns.Theme.Get()
 	if theme and theme.mode == "light" then f = f .. "l" end
@@ -417,7 +428,7 @@ function T:Payload()
 end
 
 local strip
-local cells = {}
+local cells, colors, visibleCells = {}, {}, 0
 
 local function EnsureStrip()
 	if strip then return strip end
@@ -468,11 +479,15 @@ function T:DrawStrip()
 			t:SetTexelSnappingBias(0)
 			cells[i] = t
 		end
-		local r, g, b = Codec.CellColor(values[i])
-		t:SetColorTexture(r, g, b, 1)
-		t:Show()
+		if colors[i] ~= values[i] then
+			local r, g, b = Codec.CellColor(values[i])
+			t:SetColorTexture(r, g, b, 1)
+			colors[i] = values[i]
+		end
+		if i > visibleCells then t:Show() end
 	end
-	for i = #values + 1, #cells do cells[i]:Hide() end
+	for i = #values + 1, visibleCells do cells[i]:Hide() end
+	visibleCells = #values
 	s:Show()
 	self.stripShown = true
 	self.showSince = self.showSince or GetTime()
@@ -597,10 +612,9 @@ function T:OnUpdate(elapsed)
 		else
 			elapsedSinceSignal = elapsedSinceSignal + elapsed
 			local waiting = self.ringCooldownUntil and GetTime() < self.ringCooldownUntil
-			-- Keep the normal verification time, load gap and stale-bell
-			-- backoff. Only shorten the wait before listening for a reply.
 			local quick = ns.windowOpen and now < (self.pagePollUntil or 0)
-			if elapsedSinceSignal >= (waiting and WAITING_POLL or quick and PAGE_POLL or SIGNAL_POLL) then
+			local interval = waiting and WAITING_POLL or quick and PAGE_POLL or SIGNAL_POLL
+			if elapsedSinceSignal >= interval and (not quick or not self.pageListenAt or now >= self.pageListenAt) then
 				elapsedSinceSignal = 0
 				-- Listen a few bells ahead, so one rung out of order can't strand us.
 				local sig = ns.db.sigNext or 1

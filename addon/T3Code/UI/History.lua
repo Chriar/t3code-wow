@@ -61,6 +61,7 @@ function H:Show(show)
 end
 
 function H:Toggle()
+	ns.Draft:Close()
 	if self.bar:IsShown() then return self:Latest() end
 	self:Show(true)
 	self.bar.Search:SetFocus()
@@ -98,6 +99,7 @@ function H:Latest()
 end
 
 function H:Jump(q)
+	ns.Draft:Close()
 	if not q.key then return end
 	if q.thread and q.thread ~= ns.viewId then
 		ns.Main:SelectThread(q.thread)
@@ -108,6 +110,7 @@ function H:Jump(q)
 end
 
 function H:Refresh()
+	if ns.Draft.active then return end
 	local v = ns.Main.mode == "thread" and ns.Store:View()
 	local enabled = not not (v and v.browse)
 	if self.toggle:IsShown() ~= enabled then self.toggle:SetShown(enabled) end

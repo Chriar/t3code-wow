@@ -396,7 +396,10 @@ function T:AddLocalEcho(threadId, text)
 			if type(m.at) == "number" and m.at > after then after = m.at end
 		end
 	end
-	self.echo[threadId] = { text = text, at = time(), after = after }
+	-- Show the same local formatting between Send and the bridge reply.
+	-- This also keeps draft image destinations out of the temporary row.
+	local blocks = ns.Draft.Parse(text)
+	self.echo[threadId] = { text = text, blocks = blocks, at = time(), after = after }
 	self.followBottom = true
 	self:Refresh(true)
 end
@@ -416,7 +419,7 @@ end
 local function MessageElement(msg, echo, width, bodyFont)
 	-- Rich messages keep one header, timestamp and speaker. Their body
 	-- scrolls as a sequence of independently measured blocks below it.
-	if msg.b then return { kind = "msg", msg = msg, height = 22 } end
+	if msg.b then return { kind = "msg", msg = msg, echo = echo, height = 22 } end
 	local fixKey = math.floor(width) .. ":" .. msg.t
 	local height = math.max(34 + Measure(msg.t, width, bodyFont, BODY_SPACING), T.heightFix[fixKey] or 0)
 	return { kind = "msg", msg = msg, source = msg.actions and msg, echo = echo, height = height, fixKey = fixKey }
@@ -491,6 +494,13 @@ function T:Elements()
 	local bodyFont = UI.Font(BODY_FONT)
 	local noteFont = UI.Font("GameFontNormal")
 	local main = ns.Main
+	if ns.Draft.active then
+		local blocks = ns.Draft:Blocks()
+		local title = #blocks > 0 and "Draft preview" or "Start typing to preview your draft."
+		list[1] = Note(ns.Color("gold", title), nil, nil, width, noteFont)
+		ns.Markdown.Add(list, blocks, width, PAD_X, "draft")
+		return list
+	end
 	if main.mode == "new" then
 		table.insert(list, Note(ns.Color("gold", "Start a new thread") .. "\n\nPick the project above, describe the task in the box below and press "
 			.. ns.Color("white", "Start") .. ". The agent runs on your computer with your T3 Code defaults.", "common-icon-forwardarrow", nil, width, noteFont))
@@ -567,7 +577,9 @@ function T:Elements()
 		return list
 	end
 	if echo and time() - echo.at < 120 then
-		table.insert(list, MessageElement({ r = "u", t = echo.text:gsub("|", "||"), at = echo.at }, true, width, bodyFont))
+		local msg = { r = "u", t = echo.text:gsub("|", "||"), b = echo.blocks, at = echo.at }
+		table.insert(list, MessageElement(msg, true, width, bodyFont))
+		if msg.b then ns.Markdown.Add(list, msg.b, width, PAD_X, "outgoing") end
 	end
 
 	if v.err and t and t.s == "failed" then
@@ -680,6 +692,7 @@ function T:RefreshImage(page)
 	self.scrollBox:ForEachFrame(function(frame, ed)
 		if ed.kind == "image" and (not page or ed.image.page == page) then
 			ns.Markdown.UpdateImageAction(frame, ed)
+			ns.Card.Sync(frame, ed.image)
 		end
 	end)
 end
@@ -709,6 +722,7 @@ local function PatchInPlace(self, list)
 		local selectableChanged = (not not o.source) ~= (not not n.source)
 		o.source, o.block = n.source, n.block
 		if kind == "md" then
+			o.key, o.tableBlock, o.files = n.key, n.tableBlock, n.files
 			if selectableChanged or o.layout ~= n.layout or o._jumpSig ~= n._jumpSig then
 				o.layout, o.labels, o.fills, o.hits, o.check, o._jumpSig = n.layout, n.labels, n.fills, n.hits, n.check, n._jumpSig
 				mark(o)
@@ -778,6 +792,7 @@ function T:Refresh(force)
 		tostring(ns.viewId), ns.Store.viewKey or "", ns.Main.mode, context,
 		echo and time() - echo.at < 120 and echo.at or 0, bodyWidth,
 	}, ":")
+	if ns.Draft.active then context, key = "draft", "draft:" .. bodyWidth .. ":" .. ns.Draft.text end
 	if key == self.key and styleStamp == self.lastStyleStamp and not force then
 		-- Live status text (t.l) and elapsed duration can change every second while
 		-- working without altering the transcript. Update the live note in place.
@@ -816,7 +831,7 @@ function T:Refresh(force)
 		and context == self.lastContext and bodyWidth == self.lastBodyWidth and styleStamp == self.lastStyleStamp
 		and PatchInPlace(self, list) then
 		ns.Selection.Rebind()
-		ns.History:Position(ns.Store:View(), self.items, self.scrollBox)
+		if not ns.Draft.active then ns.History:Position(ns.Store:View(), self.items, self.scrollBox) end
 		return
 	end
 	local atBottom = viewChanged or self.followBottom or not self.scrollBox:HasScrollableExtent() or self.scrollBox:GetScrollPercentage() > 0.97
@@ -829,6 +844,6 @@ function T:Refresh(force)
 	self.dp = dp
 	self.scrollBox:SetDataProvider(dp, atBottom and ScrollBoxConstants.DiscardScrollPosition or ScrollBoxConstants.RetainScrollPosition)
 	if atBottom then self.scrollBox:ScrollToEnd(ScrollBoxConstants.NoScrollInterpolation) end
-	ns.History:Position(ns.Store:View(), list, self.scrollBox)
+	if not ns.Draft.active then ns.History:Position(ns.Store:View(), list, self.scrollBox) end
 	ns:Fire("TranscriptRebuilt")
 end

@@ -815,6 +815,40 @@ do
 	ns.Gamepad:Highlight(picture.frame)
 	down(f, "PAD1")
 	check(ns.Markdown.IsOpen() and T3CodePreviewFrame.Image._texture == picture.frame.Picture._texture, "A expands the selected inline picture")
+	local inspect, queue, cursor = T3CodePreviewFrame, ns.Transport.queue, GetCursorPosition
+	local before = #queue
+	down(f, "PADRSHOULDER")
+	local uv = inspect.Image._texCoord
+	check(uv[1] > 0 and uv[2] < 900 / 1024, "zoom crops inside the source image, excluding transparent padding")
+	down(f, "PADDRIGHT")
+	check(inspect.Image._texCoord[1] > uv[1] and #queue == before, "panning stays local and moves the crop")
+	inspect.Tools.Fit:Click()
+	inspect.Tools.Mark:Click()
+	local function position(x, y)
+		_G.GetCursorPosition = function() return inspect.Image:GetLeft() + x * inspect.scale, inspect.Image:GetTop() - y * inspect.scale end
+	end
+	position(20, 10)
+	inspect._scripts.OnMouseDown(inspect, "LeftButton")
+	position(110, 62)
+	inspect._scripts.OnMouseUp(inspect, "LeftButton")
+	check(#inspect.marks == 1 and inspect.Tools.Attach:IsEnabled() and #queue == before, "marking an image locally leaves the original and the draft alone")
+	inspect.Tools.Attach:Click()
+	local annotated = table.remove(queue)
+	check(annotated.verb == "annotate" and annotated.args[2] == 3 and annotated.args[3]:match("^%d+,%d+,%d+,%d+$"), "attach sends the preview number and rectangle, never the original URL")
+	ns:Fire("CommandResult", { id = annotated.id, ok = false })
+	inspect.Tools.Undo:Click()
+	check(#inspect.marks == 0 and not inspect.Tools.Attach:IsEnabled(), "after a rejected attachment the player can undo and retry")
+	_G.GetCursorPosition = cursor
+	inspect.Tools.Mark:Click()
+	down(f, "PAD3")
+	down(f, "PAD1")
+	down(f, "PADDRIGHT")
+	down(f, "PADDDOWN")
+	down(f, "PAD1")
+	check(#inspect.marks == 1 and inspect.Cursor:IsShown(), "controller markers use the two selected image corners")
+	down(f, "PADLSHOULDER")
+	down(f, "PAD2")
+	check(#inspect.marks == 0 and not inspect.Cursor:IsShown() and ns.Markdown.IsOpen(), "LB undoes a mark and B leaves marking mode")
 	down(f, "PAD2")
 	check(not ns.Markdown.IsOpen() and f:IsShown() and ns.Gamepad.capturing, "B closes just the picture")
 	ns.Markdown.InitImage(picture.frame, missing.ed)
@@ -1033,6 +1067,423 @@ do
 	ns.Store.data.view = saved
 	ns:Fire("DataChanged")
 	check(not ns.Html.IsOpen() and not panel.Image._texture and #queue == before, "a removed page releases its overlay and does not replay input")
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- A small repeating layer shares the card's texture. Animation and a
+-- moving slider should not cost one round trip per pointer update.
+do
+	local saved, cursor, now, viewKey = ns.Store.data.view, GetCursorPosition, Stub.now, ns.Store.viewKey
+	local image = { n = 5, html = true, page = "light-play", alt = "Lights", w = 728, h = 301, tw = 1024, th = 512,
+		motion = { actors = { { 80, 70, 22, 22, 730, 1, 1, 0 } },
+			tracks = { { duration = 3000, points = { 0, 0, 100, -180, 0, 0, -100, 180 } } } },
+		ranges = { { 216, 254, 598, 290, 0, 12, 1, 7, 254, 154, 0, 1 } }, buttons = { { 616, 254, 720, 290 } } }
+	local block = { image = image }
+	ns.Store.data.view = { id = ns.viewId, msgs = { { r = "h", n = 1, t = "Lights", b = { block } } } }
+	ns.Transcript:Refresh(true)
+	local box, queue = ns.Transcript.scrollBox, ns.Transport.queue
+	local row, before = box._rows[2].frame, #queue
+	local s, tex = row.Card, row.Picture
+	local sprite, x = s.sprites[1], 660
+	local function move(to)
+		x = to
+		s._scripts.OnUpdate(s, 0.04)
+	end
+	local function press(at)
+		x = at
+		row._scripts.OnMouseDown(row, "LeftButton")
+	end
+	local function release()
+		row._scripts.OnMouseUp(row, "LeftButton")
+		row:Click()
+	end
+	_G.GetCursorPosition = function()
+		local scale = row:GetEffectiveScale()
+		return (tex:GetLeft() + x * tex:GetWidth() / image.w) * scale, (tex:GetTop() - 270 * tex:GetHeight() / image.h) * scale
+	end
+	local y = sprite._points[#sprite._points][5]
+	Stub.now = now + 0.61
+	move(437)
+	check(sprite:IsShown() and sprite._points[#sprite._points][5] ~= y and #queue == before, "motion begins inline with no Play command or slot requests")
+	press(437)
+	for p = 438, 517 do move(p) end
+	check(s.readout:IsShown() and s.sliders[1].value == 10 and #queue == before, "a slider tracks the scaled pointer locally")
+	release()
+	local first = table.remove(queue)
+	check(first.args[4] == "drag" and first.args[7] == 517 and #queue == before and not s.readout:IsShown(), "one release sends one gesture even when a click follows")
+	press(517) move(400) release()
+	press(400) move(315) release()
+	check(s.sliders[1].value == 3 and #queue == before, "repeated drags stay responsive while the first render is pending")
+	local function delivered(cmd, value, identity)
+		local fresh = {}
+		for k, v in pairs(image) do fresh[k] = v end
+		fresh.n, fresh.done = image.n + 1, cmd.id
+		fresh.ranges = { { unpack(image.ranges[1]) } }
+		fresh.ranges[1][8] = value
+		if identity then fresh.ranges[1][12] = identity end
+		image, block.image = fresh, fresh
+		ns.Store.viewKey = "lights-" .. fresh.n
+		ns.Transcript:Refresh()
+		ns:Fire("DataChanged")
+	end
+	delivered(first, 10)
+	local nextDrag = table.remove(queue)
+	check(nextDrag and nextDrag.args[3] == image.n and nextDrag.args[7] == 315 and #queue == before
+		and s.sliders[1].value == 3, "the latest drag follows the confirmed page without snapping back")
+	press(315) move(430)
+	delivered(nextDrag, 3)
+	move(726) release()
+	local last = table.remove(queue)
+	check(last and last.args[3] == image.n and last.args[7] == 590 and s.sliders[1].value == 12, "a drag survives a new texture and clamps outside the track")
+	ns:Fire("CommandResult", { id = last.id, ok = false })
+	check(s.sliders[1].value == 3 and not ns.Html.Busy(image), "a rejected slider change restores its confirmed position")
+	press(660)
+	check(s.flash:IsShown(), "a card button responds on mouse down")
+	release()
+	local clicked = table.remove(queue)
+	check(not s.flash:IsShown() and clicked.args[4] == "click" and #queue == before, "a button release sends only the original click")
+	delivered(clicked, 3)
+	press(315) move(450) release()
+	local earlier = table.remove(queue)
+	press(450) move(315) release()
+	delivered(earlier, 7, 2)
+	check(#queue == before and s.sliders[1].value == 7, "a different control in the same spot never receives a queued gesture")
+	ns.Html.Open(image)
+	local panel = T3CodeHtmlFrame
+	ns.Html.Button("PAD4")
+	check(panel.Card.paused and not panel.Card._scripts.OnUpdate and #queue == before, "controller pause is immediate and local")
+	ns.Html.Button("PAD4")
+	check(panel.Card._scripts.OnUpdate and #queue == before, "resume needs no new frames")
+	ns.Html.Close()
+	ns.Markdown.InitImage(row, { image = { n = 1, w = 200, h = 80, tw = 256, th = 128, alt = "Still" },
+		x = 0, iw = 200, ih = 80, width = 400 })
+	check(not s._scripts.OnUpdate and not sprite:IsShown() and not s.sliders[1].thumb:IsShown(), "a recycled row drops motion and controls")
+	_G.GetCursorPosition, Stub.now, ns.Store.viewKey = cursor, now, viewKey
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+-- A disclosure, a formula sheet and a Markdown fence can share cached
+-- layouts without sharing an open state, link destination or selection.
+do
+	local T, G, S = ns.Transcript, ns.Gamepad, ns.Selection
+	local box, saved, queued = T.scrollBox, ns.Store.data.view, #ns.Transport.queue
+	local msg = { k = "rich", r = "a", n = 9, rev = "v1", t = "Example", actions = true, b = {
+		{ runs = { { "Find " }, { "$x^2$", "c", false, 1 }, { " in " }, { "Notes", "", "#notes" } },
+			equations = { n = 3, w = 728, h = 80, tw = 1024, th = 128, clips = { { 10, 2, 40, 36, 27 }, false } } },
+		{ summary = true, runs = { { "Route" } } },
+		{ level = 1, summary = true, runs = { { "More" } } },
+		{ level = 2, h = 2, anchor = "#notes", runs = { { "Notes" } } },
+		{ level = 2, alert = "tip", q = 1, alertTitle = true, runs = { { "Tip", "b" } } },
+		{ code = "## Map\n\n![local](inside.png)", lang = "markdown", title = "route.md" },
+		{ align = "lr", rows = { { { { "Place" } }, { { "Level" } } }, { { { 'Mill, "old" || town' } }, { { "2", "b" } } } } },
+		{ runs = { { "Bad " }, { "$invalid$", "c", false, 2 } } },
+	} }
+	ns.Store.data.view = { id = ns.viewId, msgs = { msg } }
+	T:Refresh(true)
+	local function find(title)
+		for _, candidate in ipairs(G:Candidates()) do
+			if candidate.ed and candidate.ed.kind == "md" and candidate.w.action.title == title then return candidate.w end
+		end
+	end
+	local first = box._rows[2].frame
+	local atom = first.Formulas[2]
+	check(atom:IsShown() and atom._texCoord[1] == 10 / 1024 and first.Labels[3]:GetText() == "in", "a formula crops one glyph run without rasterizing adjacent prose")
+	first.Hits[1]:Click()
+	check(T3CodePreviewFrame.Box:GetText() == "$x^2$", "a formula copies its own TeX, including delimiters")
+	ns.Markdown.Close()
+	S.All(msg, first)
+	check(S.doc.text:find("Find $x^2$ in Notes", 1, true) == 1 and #S.doc.gaps == 3, "selection preserves original math and records hidden passages")
+	ns.Actions:Close()
+	first.Hits[2]:Click()
+	check(box._scrolledTo == 5 and box._rows[5].frame.Labels[1]:GetText() == "Notes", "a local link opens all folded parents before scrolling")
+	check(box._rows[6].ed.fills[1].ink == "green", "a tip uses its own rule color")
+	G:Highlight(find("Collapse section"))
+	down(f, "PAD1")
+	check(G.selected == find("Expand section") and box._rows[4].ed.block == 6, "controller focus stays on the summary after collapsing a section")
+	G:Highlight(find("Preview Markdown"))
+	down(f, "PAD1")
+	check(G.selected == find("Show Markdown source") and box._rows[5].ed.labels[1].text == "Map" and not T.hasImages, "an example previews locally without fetching embedded pictures")
+	down(f, "PADDRIGHT")
+	down(f, "PAD1")
+	check(T3CodePreviewFrame.Box:GetText() == msg.b[6].code, "Copy still contains the exact source while the example is formatted")
+	ns.Markdown.Close()
+	find("Show Markdown source"):Click()
+	G:Highlight(find("Copy as Markdown"))
+	down(f, "PADDRIGHT")
+	down(f, "PAD1")
+	check(T3CodePreviewFrame.Box:GetText() == 'Place,Level\n"Mill, ""old"" || town",2', "CSV export quotes commas and double quotes without inline styling")
+	ns.Markdown.Close()
+	find("Copy as Markdown"):Click()
+	local tableText = T3CodePreviewFrame.Box:GetText()
+	check(tableText:find("Mill, \"old\" \\|| town", 1, true) and tableText:find("**2**", 1, true) and tableText:find("---:", 1, true), "Markdown table export preserves pipes, emphasis and alignment")
+	ns.Markdown.Close()
+	local bad = box._rows[7].ed
+	ns.Markdown.Init(first, bad)
+	check(not atom:IsShown() and first.Labels[2]:GetText() == "$invalid$", "a recycled equation slot falls back to literal source without retaining old pixels")
+	check(#ns.Transport.queue == queued, "disclosure, fence and copy controls cost no updates")
+	ns.Store.data.view = saved
+	T:Refresh(true)
+	G:SelectDefault()
+end
+
+-- A linked document opens straight from its text. No raw file name is
+-- ever sent to the bridge, including on a recycled or shared layout.
+do
+	local saved, box, queue = ns.Store.data.view, ns.Transcript.scrollBox, ns.Transport.queue
+	local before = #queue
+	local function document(key, label, n)
+		local image = { alt = label, page = key, media = "pdf", html = true }
+		if n then image.n, image.w, image.h, image.tw, image.th = n, 728, 300, 1024, 512
+		else image.load, image.host = key, "T3 Code" end
+		return image
+	end
+	local function show(first, second)
+		local function message(i, file)
+			return { r = "a", n = i, k = "doc" .. i, actions = true, t = "Read", b = {
+				{ runs = { { "Read", "", "pass.pdf", false, 1 } } }, { file = 1, image = file },
+			} }
+		end
+		ns.Store.data.view = { id = ns.viewId, msgs = { message(1, first), message(2, second) } }
+		ns.Transcript:Refresh(true)
+		ns:Fire("DataChanged")
+	end
+	local one, two = document("first", "pass.pdf"), document("second", "other.pdf")
+	show(one, two)
+	local first, second = box._rows[2], box._rows[4]
+	check(first.ed.layout == second.ed.layout and second.ed.files[1] == two, "file links share layout without adding a second load row or sharing destinations")
+	local title = first.frame.Hits[1]
+	title._t3Dragged = true
+	title:Click()
+	check(#queue == before and not ns.Markdown.IsOpen(), "selecting a linked title does not open the document")
+	title:Click()
+	title:Click()
+	local cmd = table.remove(queue)
+	local right, notice, p = f.Pages.threads.Right, T3CodeFileNotice, T3CodePreviewFrame
+	check(#queue == before and cmd.verb == "image" and cmd.args[1] == ns.viewId and cmd.args[2] == "first"
+		and notice:IsShown() and notice:GetParent() == right and not p:IsShown() and f.Bar.Send:IsShown(), "a click requests the offered file once while chat stays visible")
+	two = document("second", "other.pdf", 8)
+	show(one, two)
+	check(not ns.Html.IsOpen() and notice:IsShown(), "an unrelated file completing does not replace the chosen preview")
+	one = document("first", "pass.pdf", 7)
+	one.h, one.th, one.down, one.pagination = 744, 1024, true, "1 / 2"
+	show(one, two)
+	local reader = T3CodeReaderFrame
+	check(ns.Html.IsOpen() and reader.image.n == 7 and reader:GetParent() == right and not notice:IsShown()
+		and not T3CodeHtmlFrame:IsShown() and not p:IsShown(), "the selected file opens inside the conversation without a fullscreen panel")
+	check(not f.Bar.Send:IsShown() and reader.Close:IsShown() and reader.Title:GetText() == one.alt, "the filename and Back to chat replace the chat controls")
+	local function dismisses(name)
+		for _, id in ipairs(UISpecialFrames) do if id == name then return true end end
+	end
+	check(dismisses("T3CodeReaderFrame") and not dismisses("T3CodeFrame"), "Escape targets the reader before the main window")
+	local paneW, paneH = reader:GetWidth(), reader:GetHeight()
+	local function resize(w, h)
+		reader:SetSize(w, h)
+		reader._scripts.OnSizeChanged(reader, w, h)
+	end
+	local function fits()
+		local texture, uv = reader.Image, reader.Image._texCoord
+		local sx = texture:GetWidth() / (one.tw * (uv[2] - uv[1]))
+		local sy = texture:GetHeight() / (one.th * (uv[4] - uv[3]))
+		return math.abs(sx - sy) < 0.001 and sx <= 1.001 and uv[3] >= 0 and uv[4] <= one.h / one.th + 0.0001
+			and texture:GetWidth() < reader:GetWidth() and texture:GetHeight() < reader:GetHeight()
+	end
+	resize(378, 335)
+	check(fits() and reader.Fit:IsShown() and not reader.Thumb:IsShown() and reader.limit == 0, "a narrow reader shows the entire PDF page at its original aspect ratio")
+	down(f, "PAD1")
+	check(fits() and reader.Thumb:IsShown(), "controller A switches the PDF to a scrollable width")
+	reader._scripts.OnMouseWheel(reader, -1)
+	local y = reader.Image._texCoord[3]
+	ns:Fire("DataChanged")
+	check(y > 0 and y == reader.Image._texCoord[3] and #queue == before, "local scrolling survives unrelated updates without asking for another page")
+	reader.Fit:Click()
+	check(fits() and reader.Image._texCoord[3] == 0 and math.abs(reader.Image._texCoord[4] - one.h / one.th) < 0.001
+		and not reader.Thumb:IsShown(), "Fit page shows the whole page without padding")
+	reader.Fit:Click()
+	check(reader.Image._texCoord[3] == y, "Fit width restores the place on the page")
+	resize(1170, 900)
+	check(fits() and reader.Image:GetWidth() == one.w and not reader.Fit:IsShown(), "a wide window never stretches a preview above its native resolution")
+	resize(paneW, paneH)
+	down(f, "PADRSHOULDER")
+	cmd = table.remove(queue)
+	check(cmd and cmd.args[2] == one.page and cmd.args[3] == one.n and cmd.args[4] == "next" and not reader.Next:IsEnabled(), "RB turns a PDF page against the visible texture and waits for delivery")
+	one.n, one.done, one.pagination, one.up, one.down = 9, cmd.id, "2 / 2", true, nil
+	show(one, two)
+	check(reader.Prev:IsEnabled() and not reader.Next:IsEnabled() and reader.Caption:GetText():find("2 / 2") and reader.offset == 0, "a new PDF page starts at its top and updates the page controls")
+	local dp, draft = ns.Transcript.dp, ns.Main.composer:GetInputText()
+	down(f, "PAD2")
+	check(not ns.Markdown.IsOpen() and f.Bar.Send:IsShown() and dismisses("T3CodeFrame") and ns.Transcript.dp == dp
+		and ns.Main.composer:GetInputText() == draft, "Back restores the same conversation and draft")
+	title = box._rows[2].frame.Hits[1]
+	title._scripts.OnClick(title, "RightButton")
+	check(p.Scroll:IsShown() and p.Box:GetText() == "pass.pdf" and not notice:IsShown(), "right-click still copies a linked file")
+	ns.Markdown.Close()
+	ns.Gamepad:Highlight(box._rows[4].frame.Hits[1])
+	down(f, "PAD1")
+	check(ns.Html.IsOpen() and reader.image.n == 8 and #queue == before, "controller A opens the other cached document directly")
+	down(f, "PAD2")
+	one = document("first", "pass.pdf")
+	show(one, two)
+	box._rows[2].frame.Hits[1]:Click()
+	cmd = table.remove(queue)
+	down(f, "PAD2")
+	show(document("first", "pass.pdf", 9), two)
+	check(not ns.Markdown.IsOpen(), "closing while loading prevents a late document from taking focus")
+	one.error, one.done = "Preview unavailable", cmd.id
+	show(one, two)
+	box._rows[2].frame.Hits[1]:Click()
+	cmd = table.remove(queue)
+	ns:Fire("DataChanged")
+	check(notice.Status:GetText():find("Opening") and #queue == before, "a retry ignores the previous error")
+	one.done = cmd.id
+	ns:Fire("DataChanged")
+	check(notice.Status:GetText() == one.error, "a failed retry reports the new result")
+	ns.Markdown.Close()
+	box._rows[2].frame.Hits[1]:Click()
+	cmd = table.remove(queue)
+	ns:Fire("CommandResult", { id = cmd.id, ok = false })
+	check(not ns.Markdown.IsOpen() and #queue == before, "a rejected load releases the viewer")
+	local sound = { media = "audio", alt = "bell.wav", load = "bell", host = "T3 Code" }
+	local attachment = { r = "u", n = 1, t = "Bell", b = { { image = sound } } }
+	ns.Store.data.view = { id = ns.viewId, msgs = { attachment } }
+	ns.Transcript:Refresh(true)
+	box._rows[2].frame:Click()
+	cmd = table.remove(queue)
+	attachment.b[1].image = { media = "audio", alt = sound.alt, resource = "bell", loading = true }
+	ns:Fire("DataChanged")
+	local clip = { media = "audio", alt = sound.alt, resource = "bell", clip = { seconds = 1, sound = 1 },
+		n = 3, w = 240, h = 120, tw = 256, th = 128 }
+	attachment.b[1].image = clip
+	ns:Fire("DataChanged")
+	check(cmd.args[2] == "bell" and reader.image == clip and reader.Play:IsShown() and not reader.playing
+		and not reader.Next:IsShown() and not p:IsShown(), "a clip opens in the same reader without starting sound")
+	down(f, "PAD1")
+	check(reader.playing == clip.clip, "A plays an audio file in the reader")
+	reader.Close:Click()
+	check(not reader.playing and not ns.Markdown.IsOpen() and f.Bar.Send:IsShown(), "returning to chat also stops playback")
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+
+-- Documents remain read-only. Source and preview use the same offered
+-- page and the original texture guard, including on the controller.
+do
+	local saved = ns.Store.data.view
+	local image = { n = 7, html = true, page = "md-doc", media = "text", markdown = true, alt = "readme.md", w = 728, h = 300, tw = 1024, th = 512 }
+	ns.Store.data.view = { id = ns.viewId, msgs = { { r = "u", n = 1, t = "Readme", b = { { image = image } } } } }
+	ns.Transcript:Refresh(true)
+	local before = #ns.Transport.queue
+	ns.Html.Open(image, true)
+	local panel = T3CodeReaderFrame
+	down(f, "PAD4")
+	local cmd = table.remove(ns.Transport.queue)
+	check(cmd.args[3] == 7 and cmd.args[4] == "source" and not panel.Play:IsEnabled(), "Y switches only the currently displayed Markdown document")
+	image.n, image.done, image.raw = 8, cmd.id, true
+	ns:Fire("DataChanged")
+	check(panel.Play:GetText() == "Preview" and panel.Play:IsEnabled() and #ns.Transport.queue == before, "the confirmed source page can switch back to formatted text")
+	ns.Html.Close()
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+
+-- The browser can move by only a few lines at the end of an office
+-- document. Losing the local crop there would jump back up the page.
+do
+	local saved, queue = ns.Store.data.view, ns.Transport.queue
+	local image = { n = 5, html = true, page = "log", media = "office", alt = "log.docx",
+		w = 728, h = 768, tw = 1024, th = 1024, top = 0, full = 836, down = true }
+	local block = { image = image }
+	ns.Store.data.view = { id = ns.viewId, msgs = { { r = "a", n = 1, t = "Log", b = { block } } } }
+	local before = #queue
+	ns.Html.Open(image)
+	local reader = T3CodeReaderFrame
+	reader.Next:Click()
+	local at = reader.offset
+	check(at > 0 and #queue == before, "Next reads the rest of a visible capture locally")
+	reader.Next:Click()
+	local cmd = table.remove(queue)
+	image.n, image.done, image.top, image.down, image.up = 6, cmd.id, 68, nil, true
+	ns:Fire("DataChanged")
+	check(cmd.args[4] == "next" and reader.offset + image.top > at and not reader.Next:IsEnabled(), "the overlapping final capture advances to the last line")
+	reader.Prev:Click()
+	reader.Prev:Click()
+	cmd = table.remove(queue)
+	image.n, image.done, image.top, image.down, image.up = 5, cmd.id, 0, true, nil
+	ns:Fire("DataChanged")
+	check(cmd.args[4] == "prev" and reader.offset == 0 and not reader.Prev:IsEnabled(), "backward scrolling reaches the beginning without repeating the overlap")
+	ns:Fire("Combat", true)
+	check(not ns.Markdown.IsOpen() and f.Bar.Send:IsShown(), "combat dismisses the embedded reader and restores the chat controls")
+	ns:Fire("Combat", false)
+	ns.Store.data.view = saved
+	ns.Transcript:Refresh(true)
+	ns.Gamepad:SelectDefault()
+end
+
+-- A draft preview is local even for image links and raw game markup.
+do
+	local draft, queue = ns.Main.composer:GetInputText(), ns.Transport.queue
+	local before = #queue
+	local raw = "# Trail\n\n**check** river\n- [x] Rope\n\n| A | B |\n|:---|---:|\n| one | two |\n\n![img](https://example.org/a.png)\n|Tbad:24|t"
+	ns.Main.composer:SetText(raw)
+	ns.Draft.button:Click()
+	local blocks = ns.Draft.Parse(raw)
+	check(ns.Draft.active and blocks[1].h == 1 and blocks[2].runs[1][2] == "b" and blocks[3].lead == "[x]", "the draft preview handles headings, emphasis and tasks")
+	check(blocks[4].align == "lr" and #blocks[4].rows == 2 and blocks[6].runs[1][1] == "||Tbad:24||t", "draft tables preserve alignment and escape WoW markup")
+	check(not ns.Transcript.hasImages and #queue == before, "draft previews never fetch images or post text")
+	local mixed = ns.Draft.Parse("Title\n===\n\n[**Guide**][ref] and ``a ` b``\n~home~ <b>literal</b>\n\n[ref]: docs/guide.md\n\n> [!TIP]\n> - [x] Pack\n>   1. Rope\n\nName | Value\n---|---:\nA\\|B | `x\\|y`")
+	check(mixed[1].h == 1 and mixed[2].runs[1][2] == "b" and mixed[2].runs[1][3] == "docs/guide.md" and mixed[2].runs[3][1] == "a ` b", "preview resolves later references, nested styles and matching backticks")
+	check(mixed[2].runs[4][1] == "\n~home~ <b>literal</b>", "prompts retain line breaks, single tildes and literal HTML")
+	check(mixed[3].alert == "tip" and mixed[4].lead == "[x]" and mixed[5].d == 2 and mixed[5].q == 1, "quoted tasks and nested list depth survive the local preview")
+	check(mixed[6].rows[2][1][1][1] == "A||B" and mixed[6].rows[2][2][1][1] == "x||y", "escaped draft pipes stay in their original cells")
+	ns.Main.composer:SetText("A **different** draft")
+	ns.Draft:Changed()
+	check(ns.Draft.text == "A **different** draft", "the preview tracks the current composer")
+	ns.Draft.button:Click()
+	check(not ns.Draft.active and ns.Main.composer:GetInputText() == "A **different** draft" and #queue == before, "returning from preview preserves unsent edits")
+	ns.Main.composer:SetText(draft)
+end
+do
+	local saved, cursor, queue = ns.Store.data.view, GetCursorPosition, ns.Transport.queue
+	local before = #queue
+	local image = { n = 11, html = true, page = "text-card", alt = "Prompt", w = 600, h = 300, tw = 1024, th = 512,
+		targets = { { 35, 30 } }, fields = { { 10, 20, 90, 48 } } }
+	ns.Store.data.view = { id = ns.viewId, msgs = { { r = "h", b = { { image = image } } } } }
+	ns.Html.Open(image, true)
+	local p = T3CodeHtmlFrame
+	down(f, "PAD1")
+	check(p.Editor:IsShown() and p.Editor.Box:HasFocus() and #queue == before, "selecting an editable control opens a local field")
+	p.Editor.Box:SetText("café")
+	p.Editor.Apply:Click()
+	local cmd = table.remove(queue)
+	check(cmd.args[4] == "text" and cmd.args[7] == "café" and p.Editor.Box:GetText() == "", "Apply sends only the entered field and clears the editor")
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	_G.GetCursorPosition = function() return p.Image:GetLeft() + 30, p.Image:GetTop() - 130 end
+	p._scripts.OnMouseDown(p, "LeftButton")
+	_G.GetCursorPosition = function() return p.Image:GetLeft() + 170, p.Image:GetTop() - 140 end
+	p:Click()
+	cmd = table.remove(queue)
+	check(cmd.args[4] == "drag" and cmd.args[7] > cmd.args[5] and #queue == before, "a drag sends one bounded gesture on release")
+	_G.GetCursorPosition = cursor
+	image.done = cmd.id
+	ns:Fire("DataChanged")
+	p.Play:Click()
+	cmd = table.remove(queue)
+	image.done = cmd.id
+	image.clip = { count = 24, seconds = 3, sheets = { 12, 13 }, w = 200, h = 100, tw = 1024, th = 512 }
+	ns:Fire("DataChanged")
+	local tick = p.Clock._scripts.OnUpdate
+	check(cmd.args[4] == "animate" and tick and p.Film:IsShown(), "the requested HTML loop starts on delivery")
+	tick(p.Clock, 2.1)
+	check(p.sheet == 13 and p.frameNo == 16, "playback switches sheets at frame 16")
+	tick(p.Clock, 1)
+	check(p.sheet == 12 and #queue == before, "looping needs no new snapshots")
+	ns.Html.Close()
+	check(not p.playing and not p.Clock._scripts.OnUpdate, "closing the preview releases the animation timer")
+	ns.Store.data.view = saved
+	ns:Fire("DataChanged")
 	ns.Transcript:Refresh(true)
 	ns.Gamepad:SelectDefault()
 end
@@ -1605,6 +2056,37 @@ ns.Transport.signals = "ok"
 -- A bell rung a couple of numbers ahead is still heard; bells map onto 8 rotating
 -- files. Only a fresh snapshot moves the bell position (to the bridge's nextSig).
 local function BellPath(k) return string.format("Interface\\AddOns\\T3Code\\Signals\\%05d.wav", 3991 + (k - 1) % 8) end
+-- Simulate a fast reply from the renderer. It must still pass the normal
+-- sound verification, and may use the shorter gap only once per gesture.
+do
+	local tr, oldLoader, opened = ns.Transport, C_AddOns.LoadAddOn, ns.windowOpen
+	local slot, sig = tr.slotCursor, ns.db.sigNext
+	ns.windowOpen = true
+	tr.bellProbe, tr.lastLoadAt = nil, GetTime()
+	tr:Send("page", "thread", "page", 3, "click", 60, 90)
+	local function step(dt)
+		Stub.now = Stub.now + dt
+		tr:OnUpdate(dt)
+	end
+	C_AddOns.LoadAddOn = function(name)
+		local loaded = oldLoader(name)
+		T3Code_Inbox.gen, T3Code_Inbox.nextSig = ns.db.gen + 1, sig + 1
+		T3Code_Inbox.ack = { ui = ns.ui, seq = tr.stripSeq }
+		return loaded
+	end
+	step(0.07)
+	Stub.validSounds = { [BellPath(sig)] = true }
+	step(0.08)
+	step(0.09)
+	check(tr.slotCursor == slot, "a card click still waits for a verified bell")
+	step(0.08)
+	check(tr.slotCursor == slot + 1 and ns.db.sigNext == sig + 1, "a quick card reply can follow the previous load immediately after verification")
+	Stub.validSounds = { [BellPath(sig + 1)] = true }
+	step(0.10)
+	step(0.20)
+	check(tr.slotCursor == slot + 1, "a second bell without a new click keeps the normal load gap")
+	C_AddOns.LoadAddOn, ns.windowOpen, Stub.validSounds = oldLoader, opened, {}
+end
 local freshFile = os.tmpname()
 -- Stock Lua 5.1 on Windows can return a name in the drive root, where
 -- the player may have no write access.
@@ -1954,6 +2436,14 @@ do
 	check(ns.Main.page == page, "the open page survives the switch")
 	check(ns.Main.composer:GetInputText() == "a draft survives the switch", "the draft survives the switch")
 	check(f._w == 820 and f._h == 520, "a saved window size is applied to the rebuilt window")
+	do
+		local previous = T3CodeReaderFrame
+		ns.Html.Open({ n = 7, html = true, page = "modern", media = "pdf", alt = "Ticket", w = 480, h = 760, tw = 512, th = 1024, pagination = "1 / 1" })
+		local reader = T3CodeReaderFrame
+		check(reader ~= previous and reader:GetParent() == f.Pages.threads.Right and reader.Title._fontObject:find("^T3Modern"), "a new design owns its own reader and fonts")
+		reader.Close:Click()
+		check(f.Bar.Send:IsShown() and ns.Main.composer:GetInputText() == "a draft survives the switch", "returning from the modern reader restores the same draft")
+	end
 	local theme = ns.Theme.MODERN
 	local ground, accent, panel = theme.windowBg, theme.accent, theme.panel
 	local hairline, muted, text, onAccent = theme.hairline, theme.muted, theme.text, theme.onAccent

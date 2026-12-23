@@ -573,6 +573,7 @@ function M:CreateThreadsPage(page)
 		M:UpdateCounter()
 		ns.Interacted()
 		ns.Suggest:OnTextChanged(userChanged)
+		ns.Draft:Changed()
 	end, M)
 	box:RegisterCallback("OnEscapePressed", function()
 		if not ns.Suggest:Close() then box:ClearFocus() end
@@ -594,6 +595,7 @@ function M:CreateThreadsPage(page)
 	ns.Transcript:Create(right, header, composer)
 	ns.Actions:Create(right)
 	ns.History:Create(right)
+	ns.Draft:Create(right)
 end
 
 function M:CreateButtonBar(f)
@@ -682,16 +684,20 @@ end
 ---------------------------------------------------------------------------
 -- Pages, sidebar
 
+function M:ShowConversationBar(show)
+	for _, key in ipairs(self.BAR_KEYS) do
+		-- Refresh and New belong to the thread list and follow the sidebar.
+		if key ~= "Refresh" and key ~= "New" then self.frame.Bar[key]:SetShown(show) end
+	end
+end
+
 function M:ShowPage(page)
 	local f = self.frame
 	self.page = page
 	for name, p in pairs(f.Pages) do p:SetShown(name == page) end
 	for _, tab in ipairs(f.Tabs) do tab:SetChecked(tab.page == page) end
 	local threads = page == "threads"
-	for _, key in ipairs(M.BAR_KEYS) do
-		-- Refresh and New belong to the thread list: they follow the sidebar instead.
-		if key ~= "Refresh" and key ~= "New" then f.Bar[key]:SetShown(threads) end
-	end
+	self:ShowConversationBar(threads)
 	f.SidebarToggle:SetShown(threads)
 	if page == "usage" then ns.Usage:Refresh() end
 	if page == "settings" then ns.Settings:Refresh() end
@@ -738,6 +744,7 @@ function M:SaveDraft()
 end
 
 function M:LoadDraft()
+	ns.Draft:Close()
 	ns.History:ForgetPrompt()
 	local key = self.mode == "new" and "__new" or ns.viewId
 	self.composer:SetText(key and ns.db.drafts[key] or "")
@@ -765,6 +772,7 @@ function M:SelectThread(id, opts)
 end
 
 function M:Back()
+	if ns.Markdown.IsOpen() then return ns.Markdown.Close() end
 	if self.mode == "new" then
 		self.mode = "thread"
 		self:LoadDraft()
@@ -802,6 +810,7 @@ end
 
 function M:StartNewThread(projectId)
 	self:Create()
+	ns.Markdown.Close()
 	self:SaveDraft()
 	ns.Actions:Close()
 	ns.History:Reset()
@@ -1004,6 +1013,7 @@ function M:Send(textOverride)
 		return
 	end
 	if not textOverride then
+		ns.Draft:Close()
 		ns.History:ForgetPrompt()
 		self.composer:SetText("")
 		self.composer:ClearFocus()
