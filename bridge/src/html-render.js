@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { t3Home } from './t3.js';
+import { captureMotion } from './card-motion.js';
 
 export const WIDTH = 728;
 const HEIGHT = 768;
@@ -15,6 +16,10 @@ const POLICY = [
   'sandbox allow-scripts', "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
   'img-src data: blob:', 'font-src data:', 'media-src data: blob:', "base-uri 'none'", "form-action 'none'",
 ].join('; ');
+// Only bridge-authored preview documents can import bundled display modules.
+// Every request still goes through the offline, exact-name interceptor below.
+const MODULE_POLICY = POLICY.replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' https://t3-render.invalid")
+  .replace('font-src data:', 'font-src data: blob:');
 const PERMISSIONS = ['camera', 'microphone', 'geolocation', 'display-capture', 'payment', 'usb',
   'clipboard-read', 'clipboard-write'].map((name) => name + '=()').join(', ');
 
@@ -93,25 +98,73 @@ export function findRenderer(home = t3Home()) {
   } catch {}
 }
 
+// Text entry is opt-in and restricted to ordinary editors. Do not expose
+// field values, password inputs, file controls or payment/autofill fields.
+const EDITOR = `el && el.matches('textarea,input:not([type]),input[type=text],input[type=search],input[type=number],input[type=email],input[type=tel],input[type=url]') &&
+  !el.readOnly && !el.disabled && !/password|credit|cc-|one-time/i.test(el.autocomplete || '')`;
+
 // Measure the real document after scripts and fonts settle. Only numeric
 // geometry crosses back. Control rectangles support D-pad selection.
 const MEASURE = `(() => {
   const root = document.documentElement;
   const scroller = document.scrollingElement || root;
-  const height = Math.max(root.getBoundingClientRect().height, scroller.scrollHeight > innerHeight ? scroller.scrollHeight : 0);
-  const targets = [];
-  for (const el of document.querySelectorAll('button, [role=button], input, summary, [role=tab], [onclick], [tabindex="0"], a[href^="#"]')) {
+  // The root can end at a fractional pixel beyond the last reachable
+  // scroll position. Don't offer another page at the bottom.
+  const height = scroller.scrollHeight > innerHeight ? scroller.scrollHeight : Math.min(innerHeight, root.getBoundingClientRect().height);
+  const targets = [], fields = [], buttons = [], ranges = [], sliders = [];
+  const identities = globalThis.rangeIds ??= { elements: new WeakMap(), next: 0 };
+  for (const el of document.querySelectorAll('button, [role=button], input, textarea, summary, [role=tab], [onclick], [tabindex="0"], a[href^="#"]')) {
     if (el.disabled || el.hidden || el.type === 'file' || el.type === 'password') continue;
     const r = el.getBoundingClientRect();
     const x = Math.floor(r.x + r.width / 2), y = Math.floor(r.y + r.height / 2);
-    if (r.width && r.height && x >= 0 && x < innerWidth && y >= 0 && y < innerHeight && el.contains(document.elementFromPoint(x, y))) targets.push([x, y]);
+    if (r.width && r.height && x >= 0 && x < innerWidth && y >= 0 && y < innerHeight && el.contains(document.elementFromPoint(x, y))) {
+      targets.push([x, y]);
+      const box = [Math.floor(r.left), Math.floor(r.top), Math.ceil(r.right), Math.ceil(r.bottom)];
+      if (${EDITOR}) fields.push(box);
+      else if (el.matches('button,[role=button],summary,[role=tab],input[type=button],input[type=submit]')) buttons.push(box);
+      else if (el.type === 'range' && r.width >= 36 && r.width > r.height && r.left >= 0 && r.right <= innerWidth
+               && r.top >= 0 && r.bottom <= innerHeight && getComputedStyle(el).direction === 'ltr'
+               && getComputedStyle(el).appearance === 'auto' && getComputedStyle(el).writingMode === 'horizontal-tb') {
+        const low = Number(el.min || 0), high = Number(el.max || 100);
+        const step = el.step === 'any' ? 0 : Number(el.step || 1);
+        if (Number.isFinite(low) && Number.isFinite(high) && Number.isFinite(step) && Number.isFinite(el.valueAsNumber)
+            && high - low >= 0.001 && (step === 0 || step >= 0.001) && Math.max(Math.abs(low), Math.abs(high), step) < 1e9) {
+          const rgb = getComputedStyle(el).accentColor.match(/[0-9]+/g);
+          // Keep custom sliders in the browser. An ordinary horizontal
+          // range is painted by WoW so its thumb can follow the pointer.
+          let node = el, selector = '';
+          while (node?.parentElement && selector.length <= 500 && node.parentElement.children.length <= 512) {
+            selector = '>:nth-child(' + (Array.prototype.indexOf.call(node.parentElement.children, node) + 1) + ')' + selector;
+            node = node.parentElement;
+          }
+          if (node === document.documentElement) {
+            sliders.push(':root' + selector);
+            // A new control at the exact same coordinates must not inherit
+            // a drag that was started on the previous control.
+            if (!identities.elements.has(el)) identities.elements.set(el, ++identities.next);
+            const color = rgb?.length === 3 ? rgb.map(Number) : [46, 148, 245];
+            ranges.push([...box, low, high, step, el.valueAsNumber, ...color, identities.elements.get(el)]);
+          }
+        }
+      }
+    }
     if (targets.length === 24) break;
   }
-  return { height, top: Math.round(scrollY), targets };
+  globalThis.hideSliders = () => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(sliders.join(',') + '{opacity:0!important}');
+    document.adoptedStyleSheets.push(sheet);
+    globalThis.restoreSliders = () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+      delete globalThis.restoreSliders;
+    };
+  };
+  return { height, top: Math.round(scrollY), targets, fields, buttons, ranges };
 })()`;
 
 export class HtmlPage {
-  constructor(executable = findRenderer(), height = 80) {
+  constructor(executable = findRenderer(), height = 80, live = false) {
+    this.live = live;
     this.executable = executable;
     this.minHeight = Math.max(80, Math.min(Math.ceil(height), HEIGHT));
     this.pending = new Map();
@@ -140,6 +193,7 @@ export class HtmlPage {
         // Fulfil only the initial synthetic navigation. Block every other
         // request, including navigations initiated by links or scripts.
         const requestId = params.requestId;
+        const script = this.modules && /^https:\/\/t3-render\.invalid\/assets\/([\w.-]+)$/.exec(params.request.url)?.[1];
         if (this.html && params.request.url === PAGE && params.resourceType === 'Document') {
           const body = this.html;
           this.html = null;
@@ -147,11 +201,16 @@ export class HtmlPage {
             requestId, responseCode: 200, body,
             responseHeaders: [
               { name: 'Content-Type', value: 'text/html; charset=utf-8' },
-              { name: 'Content-Security-Policy', value: POLICY },
+              { name: 'Content-Security-Policy', value: this.modules ? MODULE_POLICY : POLICY },
               { name: 'Permissions-Policy', value: PERMISSIONS },
               { name: 'Referrer-Policy', value: 'no-referrer' },
               { name: 'Cache-Control', value: 'no-store' },
             ],
+          }).catch(() => this.close());
+        } else if (script && this.modules.has(script) && params.resourceType === 'Script') {
+          this.send('Fetch.fulfillRequest', {
+            requestId, responseCode: 200, body: Buffer.from(this.modules.get(script)).toString('base64'),
+            responseHeaders: [{ name: 'Content-Type', value: 'text/javascript' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
           }).catch(() => this.close());
         } else {
           this.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
@@ -180,6 +239,9 @@ export class HtmlPage {
       '--headless=new', '--remote-debugging-pipe', '--user-data-dir=' + dir, '--no-first-run', '--no-default-browser-check',
       '--disable-background-networking', '--disable-component-update', '--disable-extensions', '--disable-sync',
       '--hide-scrollbars', '--disable-gpu', '--mute-audio', '--block-new-web-contents',
+      // A card has no display to sync to. Do not spend a screen refresh
+      // per mouse event or screenshot. The target is frozen between actions.
+      ...(this.live ? ['--disable-frame-rate-limit'] : []),
       '--host-resolver-rules=MAP * ~NOTFOUND', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--js-flags=--max-old-space-size=96', 'about:blank',
     ];
@@ -199,7 +261,7 @@ export class HtmlPage {
     await this.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
     await this.send('Emulation.setEmulatedMedia', { features: [
       { name: 'prefers-color-scheme', value: light ? 'light' : 'dark' },
-      { name: 'prefers-reduced-motion', value: 'reduce' },
+      { name: 'prefers-reduced-motion', value: this.live ? 'no-preference' : 'reduce' },
     ] });
     await this.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await this.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
@@ -223,47 +285,108 @@ export class HtmlPage {
 
   async input(action) {
     const { type, x, y } = action;
-    if (type === 'click') {
-      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) throw new Error('invalid point');
-      // A synthetic mouse move can wait five seconds for Chromium to
-      // coalesce it on a newly thawed page. Down/up carry the position.
-      for (const event of ['mousePressed', 'mouseReleased']) {
-        await this.send('Input.dispatchMouseEvent', { type: event, x, y, button: 'left', clickCount: 1 });
+    const point = (a, b) => Number.isInteger(a) && Number.isInteger(b) && a >= 0 && a < WIDTH && b >= 0 && b < HEIGHT;
+    if (type === 'text') {
+      if (!point(x, y) || typeof action.text !== 'string' || action.text.length > 1000) throw new Error('invalid field');
+      const allowed = await this.evaluate(`(() => {
+        const el = document.elementFromPoint(${x},${y});
+        if (!(${EDITOR})) return false;
+        el.focus();
+        if (document.activeElement !== el || !(${EDITOR})) return false;
+        el.select();
+        return true;
+      })()`);
+      if (!allowed) throw new Error('field no longer available');
+      if (action.text) await this.send('Input.insertText', { text: action.text });
+      else await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', windowsVirtualKeyCode: 8 });
+      await this.evaluate('document.activeElement?.blur()');
+    } else if (type === 'click' || type === 'drag') {
+      const { endX = x, endY = y } = action;
+      if (!point(x, y) || !point(endX, endY)) throw new Error('invalid point');
+      const mouse = (type, x, y, buttons) => this.send('Input.dispatchMouseEvent', {
+        type, x, y, button: 'left', buttons, clickCount: 1,
+      });
+      await mouse('mousePressed', x, y, 1);
+      if (type === 'drag') {
+        // A slider needs only its release position. Await each step on
+        // custom controls or the browser may coalesce the whole gesture.
+        const steps = this.ranges?.some(([l, t, r, b]) => x >= l && x < r && y >= t && y < b) ? 1 : 12;
+        for (let i = 1; i <= steps; i++) await mouse('mouseMoved', x + (endX - x) * i / steps, y + (endY - y) * i / steps, 1);
       }
+      await mouse('mouseReleased', endX, endY, 0);
     } else if (type === 'next' || type === 'prev') {
       await this.evaluate(type === 'next' ? 'scrollBy({ top: 704, behavior: "instant" })' : 'scrollBy({ top: -704, behavior: "instant" })');
     } else throw new Error('invalid action');
   }
 
-  // No continuous streaming. A new snapshot is made only on first display
-  // or on player input. Freeze the document between captures.
+  // Record a short loop only on request. The game plays it from texture
+  // sheets without a stream of slot writes or activity in the idle browser.
+  async motion(clip) {
+    const frames = [], start = Date.now();
+    const scale = 254 / Math.max(clip.width, clip.height);
+    for (let i = 0; i < 24; i++) {
+      const wait = start + 125 * i - Date.now();
+      if (wait > 0) await delay(wait);
+      const frame = await this.send('Page.captureScreenshot', { format: 'png', fromSurface: true, clip: { ...clip, scale } });
+      frames.push(Buffer.from(frame.data, 'base64'));
+    }
+    return { frames, seconds: Math.max(3, (Date.now() - start) / 1000) };
+  }
+
+  // Freeze the document between captures.
   async capture(bytes, light, action) {
     clearTimeout(this.idle);
-    const timeout = setTimeout(() => this.close(), 8000);
+    const timeout = setTimeout(() => this.close(), this.renderTimeout || 8000);
     try {
       if (!this.child) await this.start(bytes, light);
       else await this.send('Page.setWebLifecycleState', { state: 'active' });
       // Thawing a headless page alone leaves document.visibilityState
       // hidden. Emulate focus only within this isolated browser target.
       await this.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-      if (action) {
+      const animate = action?.type === 'animate';
+      if (animate) {
+        await this.send('Emulation.setEmulatedMedia', { features: [
+          { name: 'prefers-color-scheme', value: light ? 'light' : 'dark' },
+          { name: 'prefers-reduced-motion', value: 'no-preference' },
+        ] });
+      } else if (action) {
         await this.input(action);
         await this.evaluate(SETTLE);
-      } else await delay(120);
-      const info = await this.evaluate(MEASURE);
+      } else if (!this.generated) await delay(120);
+      let info = await this.evaluate(MEASURE);
+      const motion = animate && await this.motion({
+        x: 0, y: info.top, width: WIDTH, height: Math.min(HEIGHT, Math.max(this.minHeight, Math.ceil(info.height))),
+      });
+      if (animate) info = await this.evaluate(MEASURE);
       // T3 measures a page at several widths when publishing. Keep its
       // height as a floor for canvases with no in-flow content.
       const full = Math.min(20000, Math.max(this.minHeight, Math.ceil(info.height)));
       const height = Math.min(HEIGHT, full);
-      const { data } = await this.send('Page.captureScreenshot', {
-        format: 'png', fromSurface: true, clip: { x: 0, y: info.top, width: WIDTH, height, scale: 1 },
-      });
+      const clip = { x: 0, y: info.top, width: WIDTH, height, scale: 1 };
+      const screenshot = async (area) => {
+        const { data } = await this.send('Page.captureScreenshot', {
+          format: 'png', fromSurface: true, clip: area, optimizeForSpeed: true,
+        });
+        return Buffer.from(data, 'base64');
+      };
+      this.ranges = info.ranges;
+      const live = this.live && !animate;
+      const ranges = live && info.ranges.length ? info.ranges : undefined;
+      let layer, data;
+      try {
+        if (ranges) await this.evaluate('hideSliders()');
+        if (live) layer = await captureMotion(this, clip, screenshot).catch(() => null);
+        data = layer?.data ?? await screenshot(clip);
+      } finally {
+        if (ranges && !this.closed) await this.evaluate('restoreSliders()');
+      }
       await this.send('Emulation.setFocusEmulationEnabled', { enabled: false });
       await this.send('Page.setWebLifecycleState', { state: 'frozen' });
       this.idle = setTimeout(() => this.close(), 120000);
       this.idle.unref();
       const targets = info.targets.filter(([, y]) => y < height);
-      return { data: Buffer.from(data, 'base64'), top: info.top, full, targets };
+      return { data, top: info.top, full, targets, fields: info.fields, buttons: info.buttons, ranges,
+        ...(layer && { layer }), ...motion };
     } catch (err) {
       this.close();
       throw err;

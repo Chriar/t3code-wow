@@ -122,18 +122,48 @@ function autolink(rest) {
   return { label, url, length: angle ? angle[0].length : label.length };
 }
 
+function imageAttributes(tag) {
+  const attrs = {};
+  for (const a of tag.matchAll(/\s(src|srcset|alt|title|media)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    attrs[a[1].toLowerCase()] = entities(a[2] ?? a[3] ?? a[4]);
+  }
+  return attrs;
+}
+
+// T3 accepts a picture with dark/light sources. Resolve just the selected
+// image, with the same opt-in loading and path checks as ![alt](src).
+function picture(text, light) {
+  const match = /^<picture(?:\s[^>]*)?>([\s\S]*?)<\/picture>/i.exec(text);
+  if (!match) return;
+  const tag = /<img\s+[^>]+>/i.exec(match[1]);
+  if (!tag) return;
+  const attrs = imageAttributes(tag[0]);
+  let src = attrs.src;
+  for (const [source] of match[1].matchAll(/<source\s+[^>]+>/gi)) {
+    const { media, srcset } = imageAttributes(source);
+    const scheme = /^\s*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)\s*$/i.exec(media || '');
+    if (!srcset || (media && scheme?.[1].toLowerCase() !== (light ? 'light' : 'dark'))) continue;
+    src = srcset.split(',')[0].trim().replace(/\s+\d+(?:\.\d+)?[wx]$/, '');
+    break;
+  }
+  if (src) return { run: { text: attrs.alt || '', src, title: attrs.title, style: '' }, length: match[0].length };
+}
+
 // A small presentational subset sometimes used alongside Markdown. Parse
 // only the text and the explicit href. No styles, scripts or event handlers.
-const HTML_STYLE = { strong: 'b', b: 'b', em: 'i', i: 'i', del: 's', s: 's', kbd: 'c', code: 'c' };
-function htmlSpan(text, refs, inLink, depth) {
-  const open = /^<(strong|b|em|i|del|s|kbd|code|a)(\s+[^>]*?)?>/i.exec(text);
+const HTML_STYLE = {
+  strong: 'b', b: 'b', em: 'i', i: 'i', var: 'i', del: 's', s: 's', strike: 's', ins: 'u',
+  sup: 'p', sub: 'd', kbd: 'c', code: 'c', tt: 'c', samp: 'c',
+};
+function htmlSpan(text, ctx, inLink, depth) {
+  const open = /^<(strong|b|em|i|var|del|s|strike|ins|sup|sub|kbd|code|tt|samp|span|a)(\s+[^>]*?)?>/i.exec(text);
   if (!open || depth >= 5) return;
   const tag = open[1].toLowerCase();
   const stop = text.search(new RegExp('</' + tag + '>', 'i'));
   if (stop < 0) return;
   const body = text.slice(open[0].length, stop);
   const style = HTML_STYLE[tag];
-  const runs = style === 'c' ? [{ text: entities(body), style }] : inline(body, refs, inLink || tag === 'a', depth + 1);
+  const runs = style === 'c' ? [{ text: entities(body), style }] : inline(body, ctx, inLink || tag === 'a', depth + 1);
   if (tag === 'a' && !inLink) {
     const href = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(open[0]);
     if (href) for (const run of runs) run.url = entities(href[1] ?? href[2] ?? href[3]);
@@ -174,13 +204,82 @@ function delimit(tokens, c, n, before, after, openers) {
   tokens.push({ text: c.repeat(n), style: '' });
 }
 
-function inline(text, refs, inLink = false, depth = 0) {
+// Treat each formula like a code span. Consume the delimiters before
+// escapes and emphasis, but only when there is a closing delimiter on
+// this line. In particular, a pair of prices is ordinary text.
+function formulaAt(text, start) {
+  const tex = text[start] === '\\';
+  const count = tex || text[start + 1] === '$' ? 2 : 1;
+  if (!tex && (text[start - 1] === '$' || text[start + count] === '$' || (count === 1 && /\s/.test(text[start + 1])))) return;
+  const stop = tex ? '\\)' : '$'.repeat(count);
+  const first = start + count;
+  for (let j = first; j < text.length && j - first <= 2000 && text[j] !== '\n'; j++) {
+    if (text.startsWith(stop, j)) {
+      if (j === first || (!tex && count === 1 && (/\s/.test(text[j - 1]) || /[\d$]/.test(text[j + 1])))) return;
+      const formula = text.slice(first, j).trim();
+      if (!formula || (!tex && count === 1 && /^\d+(?:[.,]\d+)*[,;:]?\s+[a-z]{2,}\b/i.test(formula))) return;
+      return { text: text.slice(start, j + count), formula, style: 'c' };
+    }
+    if (text[j] === '\\' && text[j + 1] !== '\n') j++;
+  }
+}
+
+// T3 emits local file links both as Markdown and as output citations.
+// A drive letter may have a leading slash in the Markdown version.
+export function localFile(url) {
+  if (!url || url.length > 4096 || /[\x00-\x1f]|^[\\/]{2}|^#/.test(url)) return;
+  if (/^\/?[a-z]:[\\/]/i.test(url)) return url.replace(/^\//, '').replaceAll('\\', '/');
+  if (/^[a-z][\w+.-]*:/i.test(url.trimStart()) && !/^file:\/\/\//i.test(url)) return;
+  return url;
+}
+
+export function fileName(path) {
+  const name = path.split(/[?#]/, 1)[0].split(/[\\/]/).at(-1);
+  try { return decodeURIComponent(name).replace(/[\x00-\x1f]/g, '�'); }
+  catch { return name; }
+}
+
+// Parse only inside prose, so a literal example in code stays copyable.
+// Don't show a partially streamed path while the closing brace is in flight.
+function fileCitation(text) {
+  const start = /^:codex-file-citation(?:\[([^\]\n]*)\])?\{/.exec(text);
+  if (!start) return;
+  const attr = /[ \t]*([\w-]+)[ \t]*=[ \t]*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|([^\s{}'"]+))/y;
+  let end = start[0].length, path;
+  for (;;) {
+    attr.lastIndex = end;
+    const a = attr.exec(text);
+    if (!a) break;
+    if (a[1] === 'path') path = entities((a[2] ?? a[3] ?? a[4]).replace(/\\(["'\\])/g, '$1'));
+    end = attr.lastIndex;
+  }
+  const close = /^[ \t]*\}/.exec(text.slice(end));
+  if (!close) {
+    if (!text.includes('\n', end) && !text.includes('}', end)) return { length: text.length, run: { text: 'File…', style: 'm' } };
+    return;
+  }
+  const url = localFile(path);
+  const label = start[1]?.trim() || (url && fileName(url)) || 'File';
+  return { length: end + close[0].length, run: { text: label, style: '', url, citation: true } };
+}
+
+function inline(text, ctx, inLink = false, depth = 0) {
+  const { refs, user, breaks } = ctx;
   const tokens = [], openers = [];
   const add = (s, style = '', url) => tokens.push({ text: s, style, url });
   // Stop looking for pairs in pathological input, without losing the text.
   let scans = 0;
   for (let i = 0; i < text.length;) {
     const c = text[i], prev = text[i - 1], next = text[i + 1];
+    if ((c === '$' || (c === '\\' && next === '(')) && ++scans < 512) {
+      const math = formulaAt(text, i);
+      if (math) {
+        if (user) add(math.text);
+        else tokens.push(math);
+        i += math.text.length;
+        continue;
+      }
+    }
     if (c === '\\' && next && /[!-/:-@[-`{-~\n]/.test(next)) {
       add(next);
       i += 2;
@@ -199,23 +298,31 @@ function inline(text, refs, inLink = false, depth = 0) {
       }
       continue;
     }
+    if (c === ':' && !user && !inLink && text.startsWith(':codex-file-citation', i) && ++scans < 512) {
+      const citation = fileCitation(text.slice(i));
+      if (citation) {
+        tokens.push(citation.run);
+        i += citation.length;
+        continue;
+      }
+    }
     const image = c === '!' && next === '[';
     if (depth < 5 && (image || (!inLink && c === '[')) && ++scans < 512) {
       const target = link(text, i + (image ? 1 : 0), refs);
       if (target && (image || !target.label.includes('[') || !nestedLink(target.label, refs))) {
         if (image) {
-          const alt = inline(target.label, refs, false, depth + 1).map((r) => r.text).join('');
+          const alt = inline(target.label, ctx, false, depth + 1).map((r) => r.text).join('');
           tokens.push({ text: alt, src: target.url, title: target.title, style: '' });
         } else if (target.note) {
           add('[' + target.note + ']', '', target.url);
         } else {
-          for (const run of inline(target.label || target.url, refs, true, depth + 1)) tokens.push({ ...run, url: target.url });
+          for (const run of inline(target.label || target.url, ctx, true, depth + 1)) tokens.push({ ...run, url: target.url });
         }
         i = target.stop;
         continue;
       }
     }
-    if (c === '<') {
+    if (!user && c === '<') {
       if (text.startsWith('<!--', i)) {
         const end = text.indexOf('-->', i + 4);
         if (end >= 0) {
@@ -223,7 +330,13 @@ function inline(text, refs, inLink = false, depth = 0) {
           continue;
         }
       }
-      const span = htmlSpan(text.slice(i), refs, inLink, depth);
+      const image = next?.toLowerCase() === 'p' && picture(text.slice(i), ctx.light);
+      if (image) {
+        tokens.push(image.run);
+        i += image.length;
+        continue;
+      }
+      const span = htmlSpan(text.slice(i), ctx, inLink, depth);
       if (span) {
         tokens.push(...span.runs);
         i += span.length;
@@ -233,8 +346,7 @@ function inline(text, refs, inLink = false, depth = 0) {
       if (tag) {
         if (/^<br/i.test(tag)) add('\n');
         else {
-          const attrs = {};
-          for (const a of tag.matchAll(/\s(src|alt|title)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) attrs[a[1].toLowerCase()] = entities(a[2] ?? a[3] ?? a[4]);
+          const attrs = imageAttributes(tag);
           if (attrs.src) tokens.push({ text: attrs.alt || '', src: attrs.src, title: attrs.title, style: '' });
           else add(tag);
         }
@@ -253,7 +365,7 @@ function inline(text, refs, inLink = false, depth = 0) {
     if (c === '*' || c === '_' || c === '~') {
       let j = i + 1;
       while (text[j] === c) j++;
-      if (j - i > 32 || (c === '~' && j - i > 2)) add(text.slice(i, j));
+      if (j - i > 32 || (c === '~' && (j - i > 2 || (user && j - i === 1)))) add(text.slice(i, j));
       else delimit(tokens, c, j - i, prev, text[j], openers);
       i = j;
       continue;
@@ -264,12 +376,12 @@ function inline(text, refs, inLink = false, depth = 0) {
         tokens[j].text = tokens[j].text.replace(/ +$/, '');
         if (tokens[j].text) break;
       }
-      add(hard ? '\n' : ' ');
+      add(hard || breaks ? '\n' : ' ');
       i++;
       continue;
     }
     let j = i + 1;
-    while (j < text.length && !/[\\`!*_[<~\n]/.test(text[j]) && !/[\s(]/.test(text[j - 1])) j++;
+    while (j < text.length && !/[\\`!*_[<~$:\n]/.test(text[j]) && !/[\s(]/.test(text[j - 1])) j++;
     add(entities(text.slice(i, j)));
     i = j;
   }
@@ -277,7 +389,7 @@ function inline(text, refs, inLink = false, depth = 0) {
   for (const token of tokens) {
     const last = out.at(-1);
     if (token.src !== undefined) out.push(token);
-    else if (token.text && last && last.src === undefined && last.style === token.style && last.url === token.url) last.text += token.text;
+    else if (token.text && last && !token.citation && !last.citation && !token.formula && !last.formula && last.src === undefined && last.style === token.style && last.url === token.url) last.text += token.text;
     else if (token.text) out.push(token);
   }
   return out;
@@ -289,7 +401,58 @@ const RULE = /^ {0,3}(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})$/;
 const LIST = /^( {0,3})([-+*]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
 const QUOTE = /^ {0,3}> ?/;
 const DEFINITION = /^ {0,3}\[((?:\\.|[^\]\\[]){1,999})\]:\s*(.*)$/;
-const startsBlock = (line) => FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || LIST.test(line);
+const EQUATION = /^ {0,3}(\$\$|\\\[)(.*)$/;
+const DETAILS = /^ {0,3}<details(?:\s[^<>]*)?>/i;
+const INSIGHT = /^ {0,3}(\x60?)★ Insight[ \t]+─{3,}\1[ \t]*$/u;
+const INSIGHT_END = /^ {0,3}(\x60?)─{3,}\1[ \t]*$/u;
+
+// Recognize only the disclosure and its summary. The body goes through
+// the same Markdown parser. A literal </details> in a fence is just code.
+function disclosure(lines, start, open) {
+  let level = 1, fence;
+  const parts = [];
+  for (let i = start; i < lines.length; i++) {
+    const line = i === start ? lines[i].slice(open.length) : lines[i];
+    if (fence) {
+      if (fence.test(line)) fence = null;
+    } else {
+      const mark = FENCE.exec(line);
+      if (mark) fence = fenceEnd(mark[2]);
+      else {
+        if (DETAILS.test(line)) level++;
+        const end = /<\/details>\s*$/i.exec(line);
+        if (end && --level === 0) {
+          parts.push(line.slice(0, end.index));
+          const text = parts.join('\n').trim();
+          const summary = /^<summary(?:\s[^<>]*)?>([\s\S]*?)<\/summary>/i.exec(text);
+          return {
+            label: summary?.[1].trim() || 'Details',
+            body: text.slice(summary?.[0].length || 0).split('\n'),
+            open: /\sopen(?:[\s=>])/i.test(open),
+            next: i + 1,
+          };
+        }
+      }
+    }
+    parts.push(line);
+  }
+}
+
+function fenceEnd(mark) {
+  return new RegExp('^ {0,3}' + mark[0] + '{' + mark.length + ',}\\s*$');
+}
+
+function fenceInfo(info) {
+  const first = /^(\S+)(?:\s+(.+))?/.exec(info.trim());
+  if (!first) return {};
+  const lang = first[1].slice(0, 80), meta = first[2] || '';
+  const match = /(?:^|\s)(?:title|file(?:name)?)=(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(meta);
+  const title = match ? match[1] || match[2] || match[3] : meta.split(/\s+/).find((s) => /^(?:\.{1,2}\/)*[\w@][\w@./-]*\.[a-z0-9]+$/i.test(s));
+  return { lang, ...(title && { title: unescape(title).slice(0, 160) }) };
+}
+
+const startsBlock = (line, user) => (!user && (DETAILS.test(line) || INSIGHT.test(line) || EQUATION.test(line))) ||
+  FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || LIST.test(line);
 function expandIndent(line) {
   return line.replace(/^[ \t]+/, (s) => {
     let n = 0;
@@ -325,20 +488,60 @@ function tableAt(line, next) {
 // First collect block structure and reference definitions (including those
 // after their uses). Flatten containers into indentation and quote levels so
 // even a long list is virtualized by the game's ScrollBox.
-function blocks(lines, refs, outer = {}, depth = 0) {
+function blocks(lines, ctx, outer = {}, depth = 0) {
+  const { refs, user } = ctx;
   const result = [];
   const put = (b) => result.push({ ...outer, ...b });
+  const lastClose = lines.findLastIndex((s) => /<\/details>\s*$/i.test(s));
   if (depth > 8) return [{ ...outer, text: lines.join('\n') }];
   for (let i = 0; i < lines.length;) {
     const line = expandIndent(lines[i++]);
     if (!line.trim()) continue;
+    const details = !user && DETAILS.exec(line);
+    if (details && i - 1 <= lastClose) {
+      const section = disclosure(lines, i - 1, details[0]);
+      if (section) {
+        i = section.next;
+        put({ text: section.label, summary: true, open: section.open });
+        result.push(...blocks(section.body, ctx, { ...outer, level: (outer.level || 0) + 1 }, depth + 1));
+        continue;
+      }
+    }
+    if (!user && INSIGHT.test(line)) {
+      let end = i;
+      while (end < lines.length && !INSIGHT_END.test(lines[end])) end++;
+      if (end < lines.length) {
+        const box = { ...outer, q: (outer.q || 0) + 1, alert: 'insight' };
+        result.push({ ...box, text: '**Insight**', alertTitle: true }, ...blocks(lines.slice(i, end), ctx, box, depth + 1));
+        i = end + 1;
+        continue;
+      }
+    }
+    const display = !user && EQUATION.exec(line);
+    if (display) {
+      const end = display[1] === '$$' ? '$$' : '\\]';
+      let last = i;
+      const math = [display[2]];
+      while (!math.at(-1).trimEnd().endsWith(end) && last < lines.length && last - i < 120) {
+        const part = lines[last];
+        if (part.trim() !== end && part.trimStart().startsWith(display[1])) break;
+        math.push(part);
+        last++;
+      }
+      if (math.at(-1).trimEnd().endsWith(end)) {
+        i = last;
+        put({ code: math.join('\n').trimEnd().slice(0, -2).trim(), lang: 'math' });
+        continue;
+      }
+    }
     const fence = FENCE.exec(line);
     if (fence && !(fence[2][0] === '`' && fence[3].includes('`'))) {
-      const end = new RegExp('^ {0,3}' + fence[2][0] + '{' + fence[2].length + ',}\\s*$');
+      const end = fenceEnd(fence[2]);
       const code = [];
       while (i < lines.length && !end.test(lines[i])) code.push(lines[i++].replace(/^ +/, (s) => s.slice(fence[1].length)));
-      i++;
-      put({ code: code.join('\n'), lang: fence[3].trim().slice(0, 80) });
+      const closed = i < lines.length;
+      if (closed) i++;
+      put({ code: code.join('\n'), ...fenceInfo(fence[3]), ...(!closed && { incomplete: true }) });
       continue;
     }
     if (line.startsWith('    ')) {
@@ -350,15 +553,18 @@ function blocks(lines, refs, outer = {}, depth = 0) {
     }
     if (QUOTE.test(line)) {
       const inner = [line.replace(QUOTE, '')];
-      while (i < lines.length && (QUOTE.test(lines[i]) || (inner.at(-1).trim() && lines[i].trim() && !startsBlock(lines[i])))) {
+      while (i < lines.length && (QUOTE.test(lines[i]) || (inner.at(-1).trim() && lines[i].trim() && !startsBlock(lines[i], user)))) {
         inner.push(lines[i++].replace(QUOTE, ''));
       }
       const alert = /^\[!(NOTE|TIP|WARNING|IMPORTANT|CAUTION|INSIGHT)\]\s*/i.exec(inner[0]);
+      const box = { ...outer, q: (outer.q || 0) + 1 };
       if (alert) {
-        put({ q: (outer.q || 0) + 1, text: '**' + alert[1].toUpperCase() + '**' });
+        box.alert = alert[1].toLowerCase();
+        const label = box.alert[0].toUpperCase() + box.alert.slice(1);
+        result.push({ ...box, text: '**' + label + '**', alertTitle: true });
         inner[0] = inner[0].slice(alert[0].length);
       }
-      result.push(...blocks(inner, refs, { ...outer, q: (outer.q || 0) + 1 }, depth + 1));
+      result.push(...blocks(inner, ctx, box, depth + 1));
       continue;
     }
     const head = HEADING.exec(line);
@@ -378,10 +584,10 @@ function blocks(lines, refs, outer = {}, depth = 0) {
       while (i < lines.length) {
         if (expandIndent(lines[i]).startsWith(' '.repeat(indent))) inner.push(expandIndent(lines[i++]).slice(indent));
         else if (!lines[i].trim()) { inner.push(''); i++; }
-        else if (inner.at(-1) && !startsBlock(lines[i])) inner.push(lines[i++]);
+        else if (inner.at(-1) && !startsBlock(lines[i], user)) inner.push(lines[i++]);
         else break;
       }
-      const sub = blocks(inner, refs, { ...outer, d: (outer.d || 0) + 1 }, depth + 1);
+      const sub = blocks(inner, ctx, { ...outer, d: (outer.d || 0) + 1 }, depth + 1);
       if (!sub.length) sub.push({ ...outer, d: (outer.d || 0) + 1, text: '' });
       sub[0].lead = task ? (task[1] === ' ' ? '[ ]' : '[x]') : item[2].length === 1 ? '•' : item[2];
       result.push(...sub);
@@ -425,7 +631,7 @@ function blocks(lines, refs, outer = {}, depth = 0) {
     const table = tableAt(line, lines[i]);
     if (table) {
       i++;
-      while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i])) {
+      while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i], user)) {
         const row = cells(lines[i++]).slice(0, table.align.length);
         while (row.length < table.align.length) row.push('');
         table.rows.push(row);
@@ -441,7 +647,7 @@ function blocks(lines, refs, outer = {}, depth = 0) {
         break;
       }
       const nextItem = LIST.exec(lines[i]);
-      const interrupts = nextItem ? nextItem[4] && (nextItem[2].length === 1 || /^1[.)]$/.test(nextItem[2])) : startsBlock(lines[i]);
+      const interrupts = nextItem ? nextItem[4] && (nextItem[2].length === 1 || /^1[.)]$/.test(nextItem[2])) : startsBlock(lines[i], user);
       if (interrupts || tableAt(lines[i], lines[i + 1])) break;
       paragraph.push(lines[i++].trimStart());
     }
@@ -450,21 +656,23 @@ function blocks(lines, refs, outer = {}, depth = 0) {
   return result;
 }
 
-export function parseMarkdown(source) {
-  const refs = new Map();
+export function parseMarkdown(source, { user = false, breaks = user, light = false } = {}) {
+  // The T3 composer keeps deliberate line breaks, single tildes and
+  // literal HTML in user messages. Examples and replies use full markup.
+  const ctx = { refs: new Map(), user, breaks, light };
   const anchors = new Map();
   const lines = source.replace(/\r\n?/g, '\n').replace(/\0/g, '�').split('\n');
   const result = [];
-  for (const { text, rows, ...block } of blocks(lines, refs)) {
+  for (const { text, rows, ...block } of blocks(lines, ctx)) {
     if (rows) {
       const images = [];
-      const cells = rows.map((row) => row.map((cell) => inline(cell, refs).map((run) => {
+      const cells = rows.map((row) => row.map((cell) => inline(cell, ctx).map((run) => {
         if (run.src === undefined) return run;
         images.push(run);
         return { text: run.text || 'Image', style: 'i' };
       })));
       result.push({ ...block, rows: cells });
-      for (const image of images) result.push({ image });
+      for (const image of images) result.push({ image, level: block.level, q: block.q, d: block.d, alert: block.alert });
     } else if (text === undefined) {
       result.push(block);
     } else {
@@ -486,8 +694,9 @@ export function parseMarkdown(source) {
         }
         runs = [];
       };
-      for (const run of inline(text, refs)) {
-        if (run.src === undefined) runs.push(run);
+      for (const run of inline(text, ctx)) {
+        if (block.summary && run.src !== undefined) runs.push({ text: run.text || 'Image', style: 'i' });
+        else if (run.src === undefined) runs.push(run);
         else {
           flush();
           result.push({ ...block, image: run });

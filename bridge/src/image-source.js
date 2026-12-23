@@ -7,6 +7,7 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mediaKind } from './document.js';
 import { MAX_IMAGE_BYTES } from './image-codec.js';
 
 const EXTENSION = /\.(?:png|jpe?g|gif|webp)$/i;
@@ -16,12 +17,12 @@ function inside(root, file) {
   return relative && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-async function localImage(root, name) {
+async function localImage(root, name, media) {
   if (!root || !path.isAbsolute(root) || /^[\\/]{2}/.test(root) || path.parse(root).root === root) throw new Error('no workspace');
   const file = path.resolve(root, name);
   if (!inside(root, file)) throw new Error('outside workspace');
   const [base, real] = await Promise.all([fs.realpath(root), fs.realpath(file)]);
-  if (!inside(base, real) || !EXTENSION.test(real)) throw new Error('outside workspace');
+  if (!inside(base, real) || !(media ? mediaKind(real) === media : EXTENSION.test(real))) throw new Error('outside workspace');
   // A pipe with an image extension would block an open waiting for a writer.
   if (!(await fs.stat(real)).isFile()) throw new Error('not a regular file');
   const input = await fs.open(real, 'r');
@@ -95,7 +96,7 @@ function download(url) {
   });
 }
 
-export async function readImage(fleet, threadId, { attachmentId, src, itemId, index, html }, allowWeb = false) {
+export async function readImage(fleet, threadId, { attachmentId, src, itemId, index, html, media }, allowWeb = false) {
   if (html && (!attachmentId || src || itemId)) throw new Error('expected a published attachment');
   let file;
   if (!attachmentId && !itemId) {
@@ -113,11 +114,11 @@ export async function readImage(fleet, threadId, { attachmentId, src, itemId, in
     } else file = decodeURIComponent(src.split(/[?#]/, 1)[0]);
     // T3 file links on Windows can be written as /C:/path/to/image.png.
     file = file.replace(/^\/(?=[a-z]:[\\/])/i, '');
-    if (!EXTENSION.test(file) || /^[\\/]{2}|[\x00-\x1f]|:/.test(file.replace(/^[a-z]:[\\/]/i, ''))) throw new Error('invalid location');
+    if (!(media ? mediaKind(file) === media : EXTENSION.test(file)) || /^[\\/]{2}|[\x00-\x1f]|:/.test(file.replace(/^[a-z]:[\\/]/i, ''))) throw new Error('invalid location');
     if (fleet.split(threadId).env.local) {
       const thread = fleet.threads.get(threadId);
       const root = thread?.worktreePath || fleet.projects.get(thread?.projectId)?.workspaceRoot;
-      return localImage(root, file);
+      return localImage(root, file, media);
     }
   }
   const res = await fleet.imageAsset(threadId, { attachmentId, file, itemId, index, html });

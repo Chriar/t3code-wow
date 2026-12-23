@@ -337,7 +337,79 @@ test('cached Markdown cannot hide an edited reply or a new image on the same tex
   assert.equal(body()[1].image.alt, 'Caption');
   message.attachments = [];
   assert.equal(body().length, 1);
+  message.text = 'one **two**\nthree';
+  assert.equal(body()[0].runs.at(-1)[0], ' three');
+  message.role = 'user';
+  assert.equal(body()[0].runs.at(-1)[0], '\nthree', 'the same prompt and answer have different line break rules');
 });
+
+test('a live card separates motion from the still, paints an ordinary range locally and reuses unchanged pixels',
+  { skip: !findRenderer() && 'T3 Chrome Headless Shell is unavailable', timeout: 20000 }, async (t) => {
+    const dir = sandbox(t);
+    const source = Buffer.from(`<!doctype html>
+      <style>
+        html, body { margin:0; background:#123456; }
+        @keyframes drift { from { transform:translateY(0) } to { transform:translateY(-16px) } }
+        .dot { position:absolute; top:60px; left:120px; width:12px; height:12px;
+               animation:drift 2s linear infinite alternate; background:#ffcc22 }
+        input { margin:0; position:absolute; top:120px; left:100px; width:300px; height:32px; accent-color:#ed3511 }
+      </style>
+      <div class="dot"></div><button onclick="const r=document.querySelector('input'); r.replaceWith(r.cloneNode())">Toggle</button>
+      <input type="range" min="0" max="12" step="1" value="6">`);
+    const slots = [], pages = [];
+    const images = new Images({
+      addonsDir: dir, slots, read: () => source, changed() {},
+      createPage({ live }) {
+        const page = new HtmlPage(undefined, 200, live);
+        pages.push(page);
+        return page;
+      },
+    });
+    t.after(async () => { images.closePages(); await Promise.all(pages.map((p) => p.exited)); });
+    const select = async (live = true) => {
+      images.select('t', true, 'revision', false, live);
+      images.preview(request);
+      images.finishSelection();
+      await images.running;
+      return images.preview(request);
+    };
+    const first = await select();
+    assert.ok(images.hasLiveCard);
+    assert.equal(first.motion.actors.length, 1);
+    const [x, y, w, h, u, v] = first.motion.actors[0];
+    assert.ok(u > first.w && u + w <= first.tw && v + h <= first.th);
+    const [track] = first.motion.tracks;
+    assert.equal(track.duration, 4000);
+    assert.equal(Math.min(...track.points), -160);
+    assert.equal(first.buttons.length, 1);
+    assert.deepEqual(first.ranges, [[100, 120, 400, 152, 0, 12, 1, 6, 237, 53, 17, 1]]);
+    const pixel = (n, x, y) => {
+      const bytes = fs.readFileSync(path.join(dir, 'T3Code', 'Media', 'Previews', String(n).padStart(3, '0') + '.tga'));
+      const at = 18 + (y * first.tw + x) * 4;
+      return [...bytes.subarray(at, at + 4)];
+    };
+    assert.deepEqual(pixel(first.n, 126, 66), [0x56, 0x34, 0x12, 255]);
+    assert.deepEqual(pixel(first.n, 250, 136), [0x56, 0x34, 0x12, 255]);
+    assert.deepEqual(pixel(first.n, u + 126 - x, v + 66 - y), [0x22, 0xcc, 0xff, 255]);
+    assert.equal(pixel(first.n, u, v)[3], 0, 'transparent margin around the moving part');
+    images.interact('t', first.page, first.n, 'drag', 250, 136, 42, '392', '136');
+    await images.running;
+    const moved = await select();
+    assert.equal(moved.done, 42);
+    assert.equal(moved.ranges[0][7], 12);
+    assert.equal(moved.n, first.n, 'moving only the native control does not need a new texture');
+    assert.equal(slots.length, 1);
+    const [bx, by] = moved.targets[0];
+    images.interact('t', moved.page, moved.n, 'click', bx, by, 43);
+    await images.running;
+    const replaced = await select();
+    assert.notEqual(replaced.ranges[0][11], moved.ranges[0][11], 'replacement invalidates an in-flight slider gesture');
+    const still = await select(false);
+    assert.equal(images.hasLiveCard, false);
+    assert.equal(still.motion, undefined);
+    assert.equal(still.ranges, undefined);
+    assert.notDeepEqual(pixel(still.n, 250, 136), [0x56, 0x34, 0x12, 255], 'older addons still get the slider in the picture');
+  });
 
 test('the T3 browser runs offline scripts, paints CSS, clicks a real control and scrolls a long document',
   { skip: !findRenderer() && 'T3 Chrome Headless Shell is unavailable', timeout: 20000 }, async (t) => {
@@ -348,7 +420,7 @@ test('the T3 browser runs offline scripts, paints CSS, clicks a real control and
     const source = Buffer.from(`<!doctype html>
       <style>
         html, body { margin: 0; }
-        body { background: red; height: 1700px; }
+        body { background: red; height: 1700.125px; }
         button, a { display: block; box-sizing: border-box; width: 100px; height: 40px; }
         @media(prefers-color-scheme:dark) { body.offline { background: lime; } }
       </style>
@@ -378,6 +450,9 @@ test('the T3 browser runs offline scripts, paints CSS, clicks a real control and
     const next = await page.capture(null, false, { type: 'next' });
     assert.ok(next.top > 0 && next.top < 768);
     assert.deepEqual(next.targets, [[50, 900 - next.top]]);
+    const last = await page.capture(null, false, { type: 'next' });
+    assert.equal(last.top + 768, last.full, 'a fractional document height must not leave a phantom page');
+    await page.capture(null, false, { type: 'prev' });
     const back = await page.capture(null, false, { type: 'prev' });
     assert.equal(back.top, 0);
     assert.deepEqual(await sample(back), [255, 0, 0, 255]);

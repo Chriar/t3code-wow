@@ -127,7 +127,7 @@ export class History {
       if (!m.text) return;
       let text = this.texts.get(m);
       if (text === undefined) {
-        text = selectionText(m.text);
+        text = selectionText(m.text, false, { user: m.role === 'user' });
         this.texts.set(m, text);
       }
       const match = pattern.exec(text);

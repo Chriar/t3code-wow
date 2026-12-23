@@ -1,6 +1,7 @@
 // The same Markdown as layout blocks for the window, WoW text for older
 // addons and the game's voice, and plain text for the desktop voice.
-import { parseMarkdown } from './markdown.js';
+import { mediaKind } from './document.js';
+import { fileName, localFile, parseMarkdown } from './markdown.js';
 
 const GOLD = 'ffffd100';
 const WHITE = 'ffffffff';
@@ -57,20 +58,20 @@ function withoutImageData(md, data) {
   });
 }
 
-function source(md, maxChars) {
+function source(md, maxChars, options) {
   const data = new Map();
   const input = withoutImageData(md, data);
-  return { blocks: parseMarkdown(cut(input, maxChars)), truncated: input.length > maxChars, data };
+  return { blocks: parseMarkdown(cut(input, maxChars), options), truncated: input.length > maxChars, data };
 }
 
 // A selection is made in visible text, before glyph substitutions and WoW
 // escapes. List bullets, code headers and link targets aren't selectable.
-export function selectionText(md, raw = false) {
+export function selectionText(md, raw = false, options) {
   const input = withoutImageData(md).replace(/\0/g, '�').replace(/\r\n?/g, '\n')
     .replace(/!?\[([^\]\n]*)\]\((?:t3-context:|attachment:|t3-citation:)[^)\n]*\)/gi, '$1');
   if (raw) return input;
   const read = (runs) => runs.map((r) => r.text).join('');
-  return parseMarkdown(input).flatMap((b) => {
+  return parseMarkdown(input, options).flatMap((b) => {
     if (b.code !== undefined) return [b.code];
     if (b.rows) return b.rows.flat().map(read);
     if (b.runs) return [read(b.runs)];
@@ -127,12 +128,12 @@ export function inlineSelection(md, limit, from, to, length) {
 export function imageAttachments(message) {
   const images = new Map();
   for (const a of message.attachments || []) {
-    if (a?.id && (a.type === 'image' || /^image\//i.test(a.mimeType))) images.set(a.id, a);
+    if (a?.id && (a.type === 'image' || /^image\//i.test(a.mimeType) || mediaKind(a.name, a.mimeType))) images.set(a.id, a);
   }
   for (const r of message.context?.records || []) {
-    if (r.kind === 'image' && r.attachmentId) {
+    if ((r.kind === 'image' || mediaKind(r.name, r.mimeType)) && r.attachmentId) {
       const original = images.get(r.attachmentId);
-      images.set(r.attachmentId, { ...original, id: r.attachmentId, name: r.name || r.label || original?.name, contextId: r.contextId });
+      images.set(r.attachmentId, { ...original, id: r.attachmentId, mimeType: original?.mimeType || r.mimeType, name: r.name || r.label || original?.name, contextId: r.contextId });
     }
   }
   return [...images.values()];
@@ -148,26 +149,45 @@ function fallback(runs, base) {
 function fallbackBlock(block) {
   const { image, code, rule, rows, runs, h, d, q, lead } = block;
   const prefix = '  '.repeat(Math.max(0, (d || 0) - 1)) + (lead ? color(GOLD, lead) + ' ' : '');
-  if (image) return prefix + '[image: ' + image.alt + ']';
+  if (image) return prefix + '[' + (image.media || 'image') + ': ' + image.alt + ']';
   if (code !== undefined) return prefix + color(CODE, '  ' + code.replace(/\n/g, '\n  '));
   if (rule) return color(DIM, '—————');
   if (rows) return rows.map((row) => row.map((cell) => fallback(cell)).join('  ·  ')).join('\n');
   return prefix + fallback(runs, h ? GOLD : q ? DIM : undefined);
 }
 
-// Text in a run is always escaped. Link destinations are separate data, for
-// copying only. Neither a destination nor a title can become a WoW escape.
-function pack(runs) {
-  return runs.map(({ text, style, url }) => {
+// Copy targets are separate from the bridge's preview references.
+// Neither a destination nor a title can become a WoW escape.
+function copyTarget(url) {
+  if (!url || url.length > 2048 || /[\x00-\x1f]/.test(url) ||
+      /^(?:javascript|data|vbscript|t3-context|t3-citation|attachment):/i.test(url.trimStart())) return;
+  if (url[0] === '#') {
+    try {
+      const decoded = decodeURIComponent(url);
+      if (!/[\x00-\x1f]/.test(decoded)) return escapeWow(decoded);
+    } catch {} // Preserve literal percent signs in fragments.
+  }
+  return url.replace(/\|/g, '||');
+}
+
+function pack(runs, formulas, fileFor) {
+  return runs.map(({ text, style, url, formula, citation }) => {
     const label = style.includes('c') ? text.replace(/\|/g, '||') : escapeWow(text);
-    if (url && url.length <= 2048 && !/^(?:javascript|data|vbscript|t3-context|t3-citation):/i.test(url)) {
-      return [label, style, url.replace(/\|/g, '||')];
+    const file = url && fileFor(url);
+    const target = citation ? (file && copyTarget(fileName(url))) : copyTarget(url);
+    let math;
+    if (formula && formulas && (formulas.has(formula) || formulas.size < 24)) {
+      if (!formulas.has(formula)) formulas.set(formula, formulas.size + 1);
+      math = formulas.get(formula);
     }
+    if (file) return [label, style, target || label, math || false, file];
+    if (math) return [label, style, target || false, math];
+    if (target) return [label, style, target];
     return style ? [label, style] : [label];
   });
 }
 
-export function formatMessage(message, { maxChars = 12000, preview = () => ({}) } = {}) {
+export function formatMessage(message, { maxChars = 12000, preview = () => ({}), light = false } = {}) {
   if (message.role === 'html') {
     const t = escapeWow(cut(message.title, 160));
     const request = { html: true, attachmentId: message.attachmentId, height: message.height };
@@ -180,34 +200,75 @@ export function formatMessage(message, { maxChars = 12000, preview = () => ({}) 
     }));
     return { t, b };
   }
-  const { blocks, data, truncated } = source(message.text, maxChars);
+  const { blocks, data, truncated } = source(message.text, maxChars, {
+    light, user: message.role === 'user', breaks: message.role === 'user' || message.role === 'question',
+  });
   const attachments = imageAttachments(message);
   const used = new Set();
   const out = [];
+  const links = new Map(), linked = [];
+  // One transparent sheet per message. Keep every original TeX span as
+  // copyable text and let the addon lay out all the surrounding Markdown.
+  const formulas = !message.streaming && !truncated ? new Map() : null;
+  let firstMath;
   function picture(alt, src, attachment, title, href) {
     if (attachment) used.add(attachment.id);
     const request = attachment ? { attachmentId: attachment.id } : { src: data.get(src) || src };
+    const media = mediaKind(attachment?.name || src, attachment?.mimeType);
+    if (media) request.media = media;
+    if (media === 'text' && (/\.(?:md|markdown)(?:[?#]|$)/i.test(attachment?.name || src) ||
+        /^text\/markdown(?:;|$)/i.test(attachment?.mimeType))) request.markdown = true;
     return {
+      ...(media && { media, html: ['text', 'office', 'pdf'].includes(media) || undefined }),
       alt: escapeWow(cut(alt || attachment?.name || title || 'Image', 180)),
       title: title ? escapeWow(cut(title, 180)) : undefined,
-      href: href && href.length <= 2048 && !/^data:/i.test(href) ? href.replace(/\|/g, '||') : undefined,
+      href: copyTarget(href),
       ...preview(request),
     };
   }
-  for (const { image, runs, rows, code, lang, lead, ...b } of blocks) {
+  // Styled runs, repeated links and table cells share one preview. Keep
+  // its changing load state out of the runs used for layout and selection.
+  function fileFor(url) {
+    const src = localFile(url);
+    if (!src || !mediaKind(src)) return;
+    if (links.has(src)) return links.get(src);
+    if (links.size >= 8) return;
+    const file = links.size + 1;
+    const a = attachments.find((a) => a.name === src);
+    linked.push({ file, image: picture(fileName(src), src, a) });
+    links.set(src, file);
+    return file;
+  }
+  for (const { image, runs, rows, code, lang, title, lead, incomplete, ...b } of blocks) {
     if (lead) b.lead = escapeWow(lead);
     if (b.anchor) b.anchor = escapeWow(b.anchor);
     if (image) {
       const a = attachments.find((a) => (a.contextId && image.src === 't3-context://v1/image/' + a.contextId)
         || image.src === 'attachment://' + a.id || image.src === 'attachment:' + a.id || image.src === a.name);
       b.image = picture(image.text, image.src, a, image.title, image.url);
-    } else if (runs) b.runs = pack(runs);
-    else if (rows) b.rows = rows.map((row) => row.map(pack));
+    } else if (runs) b.runs = pack(runs, formulas, fileFor);
+    else if (rows) b.rows = rows.map((row) => row.map((cell) => pack(cell, formulas, fileFor)));
     else if (code !== undefined) {
       b.code = code.replace(/\|/g, '||');
       if (lang) b.lang = escapeWow(lang);
+      if (title) b.title = escapeWow(title);
+      if (incomplete || truncated) b.incomplete = true;
     }
+    if (!message.streaming && !truncated && !incomplete) {
+      const drawing = /^mermaid$/i.test(lang) ? 'mermaid' : /^(?:math|tex|latex)$/i.test(lang) ? 'math' : null;
+      if (drawing) {
+        const source = drawing === 'mermaid' ? code : JSON.stringify([{ formula: code, block: true }]);
+        b.visual = { alt: b.title || (drawing === 'mermaid' ? 'Mermaid diagram' : 'Equation'), ...preview({ drawing, source }) };
+      }
+    }
+    if (!firstMath && formulas?.size) firstMath = b;
     out.push(b);
+    for (const item of linked) out.push({ ...item, level: b.level, d: b.d, q: b.q });
+    linked.length = 0;
+  }
+  if (firstMath) {
+    const parts = Array.from(formulas.keys(), (formula) => ({ formula }));
+    firstMath.equations = preview({ drawing: 'math', source: JSON.stringify(parts) });
   }
   if (truncated) out.push({ runs: [['… (open the thread in T3 Code for the rest)', 'm']], omitted: true });
   for (const a of attachments) {
@@ -215,8 +276,8 @@ export function formatMessage(message, { maxChars = 12000, preview = () => ({}) 
   }
   // A plain paragraph already fits in the original message field.
   const first = out[0];
-  const plain = out.length === 1 && first.runs?.length === 1 && first.runs[0].length === 1 && !first.h && !first.d && !first.q;
-  return { t: out.map(fallbackBlock).join('\n').trim(), b: plain || !out.length ? undefined : out };
+  const plain = out.length === 1 && !first.visual && first.runs?.length === 1 && first.runs[0].length === 1 && !first.h && !first.d && !first.q && !first.summary;
+  return { t: out.filter((b) => !b.file).map(fallbackBlock).join('\n').trim(), b: plain || !out.length ? undefined : out };
 }
 
 export function markdownToWow(md, { maxChars = 3500 } = {}) {

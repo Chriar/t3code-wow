@@ -112,7 +112,7 @@ export function pendingRequest(projection, images) {
       questions: (item?.questions || []).map((q) => {
         // Only the open window needs layout. The tracker and desktop
         // announcements read the question itself. Answers stay verbatim.
-        const body = images && formatted({ text: q.question }, images, 12000);
+        const body = images && formatted({ text: q.question, role: 'question' }, images, 12000);
         return {
           id: q.id,
           h: escapeWow(q.header),
@@ -302,17 +302,18 @@ function formatted(message, images, budget) {
   let body, size;
   do {
     requests.length = 0;
-    body = formatMessage(message, { maxChars: limit, preview });
+    body = formatMessage(message, { maxChars: limit, preview, light: images?.light });
     size = Buffer.byteLength(JSON.stringify(body)) + requests.length * 120;
     if (size <= 60000) break;
     limit = Math.floor(limit / 2);
   } while (limit >= 750);
   if (size > budget) return;
   for (const block of body.b || []) {
-    if (!block.image) continue;
-    const request = requests[block.image.ref - 1];
-    delete block.image.ref;
-    if (images) Object.assign(block.image, images.preview(request));
+    const preview = block.image || block.visual || block.equations;
+    if (!preview) continue;
+    const request = requests[preview.ref - 1];
+    delete preview.ref;
+    if (images) Object.assign(preview, images.preview(request));
   }
   return { ...body, size, limit, revision: message.id && fingerprint(body.t) };
 }
@@ -631,7 +632,12 @@ export class Bridge {
           this.captureState = res.status === 'empty' ? (this.client ? 'idle' : 'waiting') : res.status;
           if (res.status === 'error' && this.capture.stats.captures % 50 === 1) this.log(`capture: ${res.error}`);
           if (res.status === 'hidden' || res.status === 'no-window') delay = 2000;
-          if (Date.now() - this.capture.lastSeenAt < 4000) delay = 150;
+          // The persistent Windows helper reads only a small rectangle
+          // when the strip is uncovered. Never speed up full-window grabs.
+          const recent = Date.now() - this.capture.lastSeenAt < 4000;
+          if (res.status === 'empty' && res.via === 'screen' && this.client?.encrypted &&
+              this.client.flags.includes('a') && this.images?.hasLiveCard) delay = recent ? 45 : 85;
+          else if (recent) delay = 150;
           else if (this.client?.flags.includes('o') && res.status === 'empty') delay = 200;
           // Window closed: nothing urgent, and each poll is a new screencapture
           // process (plus a window lookup), so take it easy.
@@ -871,22 +877,35 @@ export class Bridge {
           msg = `Screenshot attached (${Math.round(image.data.length / 1024)} KB)`;
           break;
         }
+        case 'annotate': {
+          if (!this.images || !this.client?.encrypted || this.client.view !== a0 || !this.client.flags.includes('o')) {
+            throw new Error('Open the conversation first.');
+          }
+          const list = this.shots.get(a0) || [];
+          if (list.length >= 4) throw new Error('Send or remove a screenshot before adding another.');
+          list.push(this.images.annotate(a0, Number(a1), cmd.args.slice(2)));
+          this.shots.set(a0, list);
+          msg = 'Marked image attached';
+          break;
+        }
         case 'unshot':
           this.shots.delete(a0 || 'new');
           ok = null;
           break;
         case 'image':
-          if (!this.images || this.client?.view !== a0) throw new Error('That image is no longer in view.');
-          this.images.load(a0, a1);
+          if (!this.images || !this.client?.encrypted || this.client.view !== a0 || !this.client.flags.includes('o')) {
+            throw new Error('That image is no longer in view.');
+          }
+          this.images.load(a0, a1, cmd.id);
           ok = null;
           break;
         case 'page': {
-          const [, key, frame, type, x, y] = cmd.args;
+          const [, key, frame, type, x, y, arg, endY] = cmd.args;
           if (!this.images || this.client?.view !== a0 || !this.client.encrypted || !this.client.flags.includes('o')) {
             throw new Error('That page is no longer in view.');
           }
-          if (type === 'click' && (!/^\d+$/.test(x) || !/^\d+$/.test(y))) throw new Error('Click inside the page.');
-          this.images.interact(a0, key, frame, type, Number(x), Number(y), cmd.id);
+          if (['click', 'drag', 'text'].includes(type) && (!/^\d+$/.test(x) || !/^\d+$/.test(y))) throw new Error('Click inside the page.');
+          this.images.interact(a0, key, frame, type, Number(x), Number(y), cmd.id, arg, endY);
           // A warm page usually finishes in less than one capture poll.
           // Let its pixels and acknowledgement share a slot. A slow page
           // still receives a prompt ack, as does any newer strip sequence.
@@ -1299,7 +1318,8 @@ export class Bridge {
     // new message and after streaming, not on every token or heartbeat.
     const last = this.views.get(viewId)?.projection?.messages?.at(-1);
     const revision = last && [last.id, last.createdAt, !last.streaming && last.updatedAt].join('|');
-    this.images?.select(viewId, this.client?.encrypted && this.client.flags.includes('o'), revision, this.client?.flags.includes('l'));
+    this.images?.select(viewId, this.client?.encrypted && this.client.flags.includes('o'), revision,
+      this.client?.flags.includes('l'), this.client?.flags.includes('m'));
     if (viewId) {
       const v = this.views.get(viewId);
       const t = t3.threads.get(viewId);
@@ -1327,13 +1347,14 @@ export class Bridge {
           const m = citation ? { ...original, text: citation.text } : original;
           const key = messageKey(viewId, m);
           const plainSource = m.text?.length <= 12000 && !imageAttachments(m).length;
+          const cacheKey = plainSource && (m.role === 'user' ? 'u' : 'a') + (m.streaming ? '1' : '0') + m.text;
           const extra = (key ? 48 : 0) + (citation ? Buffer.byteLength(JSON.stringify(citation.quotes)) : 0);
           const available = budget - (out.length ? extra : 0);
-          const body = (plainSource && previousBodies?.get(m.text)) || formatted(m, this.images, available);
+          const body = (plainSource && previousBodies?.get(cacheKey)) || formatted(m, this.images, available);
           if (!body || body.size > available) break;
           // Pictures need fresh preview metadata and may name a file that
           // has changed. Never memoize a resolved path or texture number.
-          if (plainSource && !body.b?.some((block) => block.image)) this.markdown.set(m.text, body);
+          if (plainSource && !body.b?.some((block) => block.image || block.visual || block.equations)) this.markdown.set(cacheKey, body);
           budget -= body.size + extra;
           const actions = key && (citation?.prompt ?? m.text)?.trim() ? true : undefined;
           if (actions) offered.set(key, { message: original, revision: body.revision, limit: body.limit });
