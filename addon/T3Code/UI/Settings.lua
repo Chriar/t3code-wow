@@ -65,9 +65,18 @@ local CHECKS = {
 	{ section = "window", key = "minimapButton", label = "Show the minimap button", title = "Show the minimap button", desc = "Drag the button to move it around the minimap.", after = function() ns.MinimapButton:Refresh() end },
 }
 
+if ObjectiveTrackerFrame and QuestObjectiveTracker then
+	table.insert(CHECKS, {
+		section = "tracker", key = "trackerAbove", label = "Show above quests", title = "Show above quests",
+		desc = "Make room for T3 Code just above Quests. Turn off to place it below the objectives.",
+		tip = "Move T3 Code above Quests, or turn this off to move it below the objectives.",
+		after = function() ns.Tracker:Dock(ns.db.settings.trackerAbove) end,
+	})
+end
+
 local SECTIONS = {
 	{ id = "notices", label = "Notices", title = "Notices", blurb = "Popups, sounds, and when they stay quiet." },
-	{ id = "tracker", label = "Tracker", title = "Tracker", blurb = "The T3 Code section under your quests." },
+	{ id = "tracker", label = "Tracker", title = "Tracker", blurb = "What the T3 Code tracker shows and where it sits." },
 	{ id = "threads", label = "Threads", title = "Threads", blurb = "What a message does, where a new thread starts, and what the list shows." },
 	{ id = "voice", label = "Voice", title = "Voice", blurb = "Reading replies aloud, and dictation." },
 	{ id = "window", label = "Window", title = "Window", blurb = "Where the window shows up, and which design it uses." },
@@ -230,10 +239,7 @@ function S:CreateClassic(page)
 	local reload = UI.Button(page, "Reload UI", 130, function() ReloadUI() end)
 	reload:SetPoint("BOTTOMLEFT", 20, 16)
 	UI.Tooltip(reload, "Reload UI", "Frees up a fresh set of live updates. Does the same as typing /reload.")
-	local resetTracker = UI.Button(page, "Reset tracker", 130, function()
-		ns.db.settings.trackerPoint = nil
-		ns.Tracker:Refresh(true)
-	end)
+	local resetTracker = UI.Button(page, "Reset tracker", 130, function() ns.Tracker:Dock(false) end)
 	resetTracker:SetPoint("LEFT", reload, "RIGHT", 10, 0)
 	local selftest = UI.Button(page, "Run self-test", 130, function() ns.SelfTest() end)
 	selftest:SetPoint("LEFT", resetTracker, "RIGHT", 10, 0)
@@ -517,10 +523,7 @@ function S:CreateModern(page)
 	local reload = UI.Button(body, "Reload UI", 100, function() ReloadUI() end)
 	reload:SetPoint("BOTTOMLEFT", 12, 12)
 	UI.Tooltip(reload, "Reload UI", "Frees up a fresh set of live updates. Does the same as typing /reload.")
-	local resetTracker = UI.Button(body, "Reset tracker", 116, function()
-		ns.db.settings.trackerPoint = nil
-		ns.Tracker:Refresh(true)
-	end)
+	local resetTracker = UI.Button(body, "Reset tracker", 116, function() ns.Tracker:Dock(false) end)
 	resetTracker:SetPoint("LEFT", reload, "RIGHT", 6, 0)
 	local selftest = UI.Button(body, "Run self-test", 118, function() ns.SelfTest() end)
 	selftest:SetPoint("LEFT", resetTracker, "RIGHT", 6, 0)
